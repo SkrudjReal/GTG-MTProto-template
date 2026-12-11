@@ -1,0 +1,77 @@
+<div align="center">
+
+# ✦ GTG Multi-Account MTProto Userbot Template
+
+**High-throughput multi-account Telegram MTProto 2.0 userbot pool on GTG (Layer 236) with per-account isolation and AI OAuth.**
+
+[![Issues](https://img.shields.io/github/issues/SkrudjReal/gtg-mtproto-template?style=for-the-badge&color=f0abfc&labelColor=19152e)](https://github.com/SkrudjReal/gtg-mtproto-template/issues)
+[![Pull requests](https://img.shields.io/github/issues-pr/SkrudjReal/gtg-mtproto-template?style=for-the-badge&label=Pull%20requests&color=a5b4fc&labelColor=19152e)](https://github.com/SkrudjReal/gtg-mtproto-template/pulls)
+[![Stars](https://img.shields.io/github/stars/SkrudjReal/gtg-mtproto-template?style=for-the-badge&color=c4b5fd&labelColor=19152e)](https://github.com/SkrudjReal/gtg-mtproto-template/stargazers)
+[![Forks](https://img.shields.io/github/forks/SkrudjReal/gtg-mtproto-template?style=for-the-badge&color=a5b4fc&labelColor=19152e)](https://github.com/SkrudjReal/gtg-mtproto-template/forks)
+
+[Quick start](#quick-start) · [Architecture](#architecture) · [AI module](#ai-module) · [Commands](#built-in-commands) · [Report a bug](https://github.com/SkrudjReal/gtg-mtproto-template/issues/new)
+
+<sub>Go · Multi-Account MTProto 2.0 · Layer 236 · PostgreSQL / MySQL / MongoDB · Redis · Kafka</sub>
+
+</div>
+
+---
+
+Production-ready **multi-account MTProto 2.0 userbot** template built on [i-execute/GTG](https://github.com/i-execute/GTG). Runs **N userbots concurrently inside a single Go process** with strict per-account fault quarantine, exclusive vault locks, Layer 236 RichMessage streaming, and isolated AI OAuth homes.
+
+## Architecture
+
+| | Package | Purpose |
+| :--- | :--- | :--- |
+| ✦ Supervisor | `internal/supervisor`, `internal/vault` | Per-account `client.Managed`, `entities.Cache`, MTProxy, exclusive lockfiles, automatic quarantine, fan-in/fan-out |
+| ✧ Rich UI | `internal/rich` | Layer 236 `InputRichMessage`, `pageBlockThinking`, `pageBlockTable`, `textDate`, `textTonAddress`, zero-regex `<tg-emoji>` |
+| ◇ Middleware | `internal/middleware` | Per-`(account_id, user_id)` throttling (Memory / Redis), 4096-stripe per-`(account_id, chat_id)` serializer, owner bypass |
+| ◇ AI Module | `internal/ai`, `internal/modules` | Per-`(account_id, chat_id)` isolated Codex & AGY OAuth `HOME`, Luna/Jev/Gemini/Laya decisions, Gemini Embeddings |
+| ◇ Ops Mini App | `internal/webapp` | Live multi-account health dashboard, HMAC-SHA256 `initData` auth, `/healthz`, `/readyz`, `/metrics` |
+| ◇ Storage | `internal/storage`, `internal/cache`, `internal/broker` | Pluggable PostgreSQL (`pgx/v5`), MySQL, MongoDB (`mongo-driver/v2`), 64-shard cache / Redis, async batched Kafka |
+
+## Fault isolation
+
+- **Exclusive vault lock (`internal/vault/lock.go`)**: prevents duplicate processes from opening the same `auth_key`.
+- **Automatic quarantine**: `AUTH_KEY_DUPLICATED`, `AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`, and `USER_DEACTIVATED` stop only the affected `AccountWorker` while sibling accounts stay online.
+- **Zero-Dynamic fast-filter**: non-actionable MTProto updates (typing, presence, read receipts) are discarded on `tlpack.Object` without map allocations.
+
+## AI module
+
+- **Per-`(account_id, chat_id)` Isolated OAuth `HOME` (`internal/ai/oauth_home.go`)**: isolates **Codex OAuth** (`CODEX_HOME`) and **AGY OAuth** (`HOME/.gemini/antigravity-cli`) across every userbot and chat inside the shared process, streaming output through `messages.setTyping` + `inputSendMessageRichMessageDraftAction`.
+- **Calibrated Decisions (`internal/ai/decision.go`)**: **Luna**, **Jev** (with kill-switch), **Gemini Decision**, and **Laya** (with SSRF guard) with TTL cache, concurrency semaphore, and circuit-breaker.
+- **Gemini Embeddings (`internal/ai/embeddings.go`)**: `gemini-embedding-001` (`:embedContent` / `:batchEmbedContents`) + `CosineSimilarity` + bounded `VectorIndex`.
+
+## Built-in commands
+
+- `.start` / `/start` — multi-account pool summary, RichMessage & Ops Mini App URL
+- `.help` / `/help` — command reference with Premium Emoji
+- `.status` — live health table of every userbot in the process
+- `.chats` — active groups tracked automatically per `(account_id, chat_id)` in DB
+- `.ai [codex|agy] <prompt>` — isolated OAuth agent streamed via Layer 236 RichMessage drafts
+- `.decide <text>` — calibrated decision rendered in `pageBlockTable`
+- `.embed add|search <text>` — Gemini Embeddings semantic index and top-K search
+
+## Quick start
+
+```bash
+git clone https://github.com/SkrudjReal/gtg-mtproto-template.git
+cd gtg-mtproto-template
+cp .env.example .env
+cp accounts.example.yaml accounts.yaml
+
+# Import a Telethon StringSession into an encrypted GTG vault
+go run ./cmd/login -account primary -vault ./data/primary.bin -vault-key "secret" -stringsession-file ./session.txt
+
+go test -race ./...
+go run ./cmd/userbot
+```
+
+<details>
+<summary>Optional Docker Compose stack (PostgreSQL, MySQL, MongoDB, Redis, Kafka)</summary>
+
+```bash
+docker compose --profile postgres --profile redis --profile kafka up -d
+```
+
+</details>

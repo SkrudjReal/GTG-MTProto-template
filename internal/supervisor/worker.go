@@ -1,0 +1,729 @@
+package supervisor
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/SkrudjReal/gtg-mtproto-template/internal/config"
+	"github.com/SkrudjReal/gtg-mtproto-template/internal/observability"
+	"github.com/SkrudjReal/gtg-mtproto-template/internal/rich"
+	"github.com/SkrudjReal/gtg-mtproto-template/internal/vault"
+	"github.com/i-execute/GTG/client"
+	"github.com/i-execute/GTG/entities"
+	"github.com/i-execute/GTG/session"
+	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
+)
+
+const maxTrackedChats = 65536
+
+type chatInfo struct {
+	Kind       string
+	Title      string
+	Username   string
+	AccessHash int64
+}
+
+// AccountWorker runs one isolated MTProto userbot inside the shared process.
+type AccountWorker struct {
+	cfg      config.AccountConfig
+	owners   map[int64]struct{}
+	log      *slog.Logger
+	metrics  *observability.Metrics
+	sink     chan<- *Envelope
+	entities *entities.Cache
+
+	mu        sync.RWMutex
+	managed   *client.Managed
+	selfID    int64
+	username  string
+	status    AccountStatus
+	lastErr   string
+	startedAt time.Time
+	updatedAt time.Time
+	chats     map[int64]chatInfo
+	events    atomic.Int64
+}
+
+func NewAccountWorker(cfg config.AccountConfig, log *slog.Logger, metrics *observability.Metrics, sink chan<- *Envelope) *AccountWorker {
+	owners := make(map[int64]struct{}, len(cfg.OwnerIDs))
+	for _, id := range cfg.OwnerIDs {
+		owners[id] = struct{}{}
+	}
+	now := time.Now().UTC()
+	return &AccountWorker{
+		cfg:       cfg,
+		owners:    owners,
+		log:       log.With("account_id", cfg.ID),
+		metrics:   metrics,
+		sink:      sink,
+		entities:  entities.New(),
+		status:    StatusStarting,
+		startedAt: now,
+		updatedAt: now,
+		chats:     make(map[int64]chatInfo),
+	}
+}
+
+func (w *AccountWorker) AccountID() string     { return w.cfg.ID }
+func (w *AccountWorker) CommandPrefix() string { return w.cfg.CommandPrefix }
+
+func (w *AccountWorker) SelfID() int64 {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.selfID
+}
+
+func (w *AccountWorker) IsOwner(userID int64) bool {
+	if userID == w.SelfID() && userID != 0 {
+		return true
+	}
+	_, ok := w.owners[userID]
+	return ok
+}
+
+func (w *AccountWorker) Snapshot() AccountSnapshot {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return AccountSnapshot{
+		ID:          w.cfg.ID,
+		SelfID:      w.selfID,
+		Username:    w.username,
+		DC:          w.cfg.DC,
+		Status:      w.status,
+		LastError:   w.lastErr,
+		StartedAt:   w.startedAt,
+		UpdatedAt:   w.updatedAt,
+		EventsCount: w.events.Load(),
+	}
+}
+
+func (w *AccountWorker) ChatMeta(chatID int64) (title, username string, accessHash int64, kind string) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	c := w.chats[chatID]
+	return c.Title, c.Username, c.AccessHash, c.Kind
+}
+
+func (w *AccountWorker) setState(st AccountStatus, err error) {
+	w.mu.Lock()
+	w.status = st
+	w.updatedAt = time.Now().UTC()
+	if err != nil {
+		w.lastErr = err.Error()
+	} else {
+		w.lastErr = ""
+	}
+	w.mu.Unlock()
+	if w.metrics != nil {
+		if st == StatusOnline {
+			w.metrics.AccountState.WithLabelValues(w.cfg.ID).Set(1)
+		} else {
+			w.metrics.AccountState.WithLabelValues(w.cfg.ID).Set(0)
+		}
+	}
+}
+
+// Run owns the exclusive vault lock and supervises one userbot connection with
+// exponential backoff. Fatal session errors immediately quarantine only this
+// account without disturbing sibling accounts in the same process.
+func (w *AccountWorker) Run(ctx context.Context) {
+	lock, err := vault.Acquire(w.cfg.VaultPath)
+	if err != nil {
+		w.log.Error("vault lock rejected, quarantining account", "err", err)
+		w.setState(StatusQuarantined, err)
+		return
+	}
+	defer func() {
+		_ = lock.Release()
+	}()
+
+	backoff := time.Second
+	const maxBackoff = 60 * time.Second
+
+	for {
+		if ctx.Err() != nil {
+			w.setState(StatusStopped, nil)
+			return
+		}
+		err := w.runOnce(ctx)
+		if ctx.Err() != nil {
+			w.setState(StatusStopped, nil)
+			return
+		}
+		if isFatalSessionError(err) {
+			w.log.Error("fatal MTProto session error — quarantining account", "err", err)
+			w.setState(StatusQuarantined, err)
+			if w.metrics != nil {
+				w.metrics.ErrorsTotal.WithLabelValues(w.cfg.ID, "quarantine").Inc()
+			}
+			return
+		}
+
+		w.log.Warn("account worker disconnected, scheduling reconnect", "backoff", backoff, "err", err)
+		w.setState(StatusReconnecting, err)
+		if w.metrics != nil {
+			w.metrics.ErrorsTotal.WithLabelValues(w.cfg.ID, "reconnect").Inc()
+		}
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			w.setState(StatusStopped, nil)
+			return
+		case <-timer.C:
+		}
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+	}
+}
+
+func (w *AccountWorker) runOnce(ctx context.Context) error {
+	cliCfg, err := w.loadClientConfig()
+	if err != nil {
+		return err
+	}
+	cliCfg.UpdateBuffer = 4096
+	if w.cfg.ProxyAddr != "" && w.cfg.ProxySecret != "" {
+		sec, err := hex.DecodeString(w.cfg.ProxySecret)
+		if err != nil {
+			return fmt.Errorf("invalid proxy_secret: %w", err)
+		}
+		cliCfg.Proxy = &client.ProxyConfig{Address: w.cfg.ProxyAddr, Secret: sec}
+	}
+
+	resolver := client.DCMapResolver(nil, client.Intermediate, false)
+	managed, err := client.DialManaged(cliCfg, resolver, client.RetryPolicy{
+		MaxAttempts:  5,
+		Backoff:      300 * time.Millisecond,
+		MaxFloodWait: 30 * time.Second,
+	})
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.managed = managed
+	w.mu.Unlock()
+	defer func() {
+		_ = w.saveVaultSalt(managed)
+		_ = managed.Close()
+		w.mu.Lock()
+		w.managed = nil
+		w.mu.Unlock()
+	}()
+
+	if err := w.loadSelf(ctx, managed); err != nil {
+		return err
+	}
+	w.setState(StatusOnline, nil)
+	w.log.Info("userbot account online", "self_id", w.SelfID(), "dc", cliCfg.DC)
+
+	return managed.RunUpdates(ctx, func(uCtx context.Context, res *client.ObjectResult) error {
+		if res == nil || res.Object() == nil {
+			return nil
+		}
+		obj := res.Object()
+		// Zero-Dynamic fast-path: ingest peers from tlpack.Object directly and skip
+		// noisy updates (typing, status, read receipts) with zero map allocations.
+		_ = w.entities.IngestObject(obj)
+		w.ingestChatsFromObject(obj)
+		if !hasActionableUpdate(obj) {
+			return nil
+		}
+		dyn := res.Dynamic()
+		for _, env := range w.extractEnvelopes(dyn) {
+			w.events.Add(1)
+			select {
+			case w.sink <- env:
+				if w.metrics != nil {
+					w.metrics.QueueDepth.Set(float64(len(w.sink)))
+				}
+			case <-uCtx.Done():
+				return uCtx.Err()
+			}
+		}
+		return nil
+	})
+}
+
+func (w *AccountWorker) loadClientConfig() (client.Config, error) {
+	cred, err := w.vaultCredential()
+	if err != nil {
+		return client.Config{}, err
+	}
+	defer cred.Destroy()
+
+	store, err := session.LoadFile(w.cfg.VaultPath, cred)
+	if err != nil {
+		return client.Config{}, fmt.Errorf("load vault %s (run cmd/login first): %w", w.cfg.VaultPath, err)
+	}
+	defer store.Destroy()
+
+	acc, err := store.Get(w.cfg.SessionName)
+	if err != nil {
+		return client.Config{}, fmt.Errorf("session %q not found in vault: %w", w.cfg.SessionName, err)
+	}
+	defer acc.Destroy()
+
+	return client.ConfigFromAccount(acc, w.cfg.APIID, []byte(w.cfg.APIHash))
+}
+
+func (w *AccountWorker) saveVaultSalt(m *client.Managed) error {
+	salt, offset, ok := m.SessionState()
+	if !ok {
+		return nil
+	}
+	cred, err := w.vaultCredential()
+	if err != nil {
+		return err
+	}
+	defer cred.Destroy()
+	store, err := session.LoadFile(w.cfg.VaultPath, cred)
+	if err != nil {
+		return err
+	}
+	defer store.Destroy()
+	acc, err := store.Get(w.cfg.SessionName)
+	if err != nil {
+		return err
+	}
+	defer acc.Destroy()
+	acc.ServerSalt = salt
+	acc.TimeOffset = offset
+	if err := store.Put(w.cfg.SessionName, acc); err != nil {
+		return err
+	}
+	return session.SaveFile(w.cfg.VaultPath, store, cred)
+}
+
+func (w *AccountWorker) vaultCredential() (session.Credential, error) {
+	seed := w.cfg.VaultKey
+	if seed == "" {
+		seed = w.cfg.APIHash
+	}
+	sum := sha256.Sum256([]byte("gtg-mtproto-template-vault\x00" + seed))
+	return session.NewMachineCredential(sum[:], []byte(w.cfg.ID))
+}
+
+func (w *AccountWorker) loadSelf(ctx context.Context, m *client.Managed) error {
+	val, err := m.Call(ctx, tl.Dynamic{
+		Name:   "users.getUsers",
+		Fields: map[string]any{"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}}},
+	})
+	if err != nil {
+		return err
+	}
+	items, _ := val.Fields["items"].([]any)
+	for _, raw := range items {
+		u, ok := raw.(tl.Dynamic)
+		if !ok {
+			continue
+		}
+		id, _ := asInt64(u.Fields["id"])
+		username, _ := u.Fields["username"].(string)
+		if id != 0 {
+			w.mu.Lock()
+			w.selfID = id
+			w.username = username
+			w.mu.Unlock()
+			return nil
+		}
+	}
+	return errors.New("users.getUsers returned no self user")
+}
+
+// --- AccountClient methods ---
+
+func (w *AccountWorker) Call(ctx context.Context, req tl.Dynamic) (tl.Dynamic, error) {
+	w.mu.RLock()
+	m := w.managed
+	w.mu.RUnlock()
+	if m == nil {
+		return tl.Dynamic{}, errors.New("account worker is offline")
+	}
+	return m.Call(ctx, req)
+}
+
+func (w *AccountWorker) SendRichMessage(ctx context.Context, chatID int64, rm *rich.Message) error {
+	peer, ok := w.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
+	}
+	flags := int32(1 << 23)
+	text, ents, err := rm.FallbackText()
+	if err != nil {
+		return err
+	}
+	if text == "" {
+		text = "GTG RichMessage"
+	}
+	fields := map[string]any{
+		"peer":         peer,
+		"message":      text,
+		"random_id":    randomInt64(),
+		"rich_message": rm.BuildTL(),
+	}
+	if len(ents) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = ents
+	}
+	fields["flags"] = flags
+	_, err = w.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
+	return err
+}
+
+func (w *AccountWorker) EditRichMessage(ctx context.Context, chatID int64, msgID int32, rm *rich.Message) error {
+	peer, ok := w.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
+	}
+	flags := int32((1 << 11) | (1 << 23))
+	text, ents, err := rm.FallbackText()
+	if err != nil {
+		return err
+	}
+	if text == "" {
+		text = "GTG RichMessage"
+	}
+	fields := map[string]any{
+		"peer":         peer,
+		"id":           msgID,
+		"message":      text,
+		"rich_message": rm.BuildTL(),
+	}
+	if len(ents) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = ents
+	}
+	fields["flags"] = flags
+	_, err = w.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
+	return err
+}
+
+func (w *AccountWorker) SendHTML(ctx context.Context, chatID int64, htmlText string) error {
+	peer, ok := w.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
+	}
+	text, ents, err := rich.ParseHTML(htmlText)
+	if err != nil {
+		return err
+	}
+	flags := int32(0)
+	fields := map[string]any{"peer": peer, "message": text, "random_id": randomInt64()}
+	if len(ents) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = ents
+	}
+	fields["flags"] = flags
+	_, err = w.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
+	return err
+}
+
+// StreamRichDraft pushes a live Layer 236 RichMessage draft update via
+// messages.setTyping + inputSendMessageRichMessageDraftAction#a937c7be.
+func (w *AccountWorker) StreamRichDraft(ctx context.Context, chatID int64, topMsgID int32, draftID int64, canStop, keepOnStop bool, rm *rich.Message) error {
+	peer, ok := w.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
+	}
+	actionFlags := int32(0)
+	actionFields := map[string]any{
+		"random_id":    draftID,
+		"rich_message": rm.BuildTL(),
+	}
+	if canStop {
+		actionFlags |= 1 << 0
+		actionFields["can_stop"] = true
+	}
+	if keepOnStop {
+		actionFlags |= 1 << 1
+		actionFields["keep_on_stop"] = true
+	}
+	actionFields["flags"] = actionFlags
+
+	typingFlags := int32(0)
+	typingFields := map[string]any{
+		"peer":   peer,
+		"action": tl.Dynamic{Name: "inputSendMessageRichMessageDraftAction", Fields: actionFields},
+	}
+	if topMsgID > 0 {
+		typingFlags |= 1 << 0
+		typingFields["top_msg_id"] = topMsgID
+	}
+	typingFields["flags"] = typingFlags
+	_, err := w.Call(ctx, tl.Dynamic{Name: "messages.setTyping", Fields: typingFields})
+	return err
+}
+
+// StreamAIResponse consumes a token stream from Codex/AGY/Gemini, emits
+// throttled RichMessage drafts with pageBlockThinking, and sends the finalized
+// RichMessage upon completion.
+func (w *AccountWorker) StreamAIResponse(ctx context.Context, chatID int64, topMsgID int32, title string, tokens <-chan string) (string, error) {
+	draftID := randomInt64()
+	var buf strings.Builder
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+
+	dirty := false
+	flushDraft := func() {
+		if !dirty || buf.Len() == 0 {
+			return
+		}
+		dirty = false
+		rm := rich.NewMessage().
+			Title(rich.Emoji(rich.Icons.Sparkle), rich.Plain(" "+title)).
+			Thinking(rich.Plain("Streaming live response via Layer 236 RichMessage draft...")).
+			Paragraph(rich.Plain(buf.String()))
+		_ = w.StreamRichDraft(ctx, chatID, topMsgID, draftID, true, true, rm)
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			goto finalize
+		case tok, ok := <-tokens:
+			if !ok {
+				goto finalize
+			}
+			buf.WriteString(tok)
+			dirty = true
+		case <-ticker.C:
+			flushDraft()
+		}
+	}
+
+finalize:
+	finalText := strings.TrimSpace(buf.String())
+	if finalText == "" {
+		finalText = "(empty response)"
+	}
+	finalRM := rich.NewMessage().
+		Title(rich.Emoji(rich.Icons.Sparkle), rich.Plain(" "+title)).
+		Paragraph(rich.Plain(finalText)).
+		FallbackHTML(fmt.Sprintf("%s <b>%s</b>\n\n%s", rich.Icons.Sparkle.HTML(), title, finalText))
+	return finalText, w.SendRichMessage(ctx, chatID, finalRM)
+}
+
+func (w *AccountWorker) ingestChatsFromObject(obj *tlpack.Object) {
+	if obj == nil {
+		return
+	}
+	chatsVal, ok := obj.Field("chats")
+	if !ok {
+		return
+	}
+	items, ok := chatsVal.List()
+	if !ok || len(items) == 0 {
+		return
+	}
+	w.mu.Lock()
+	if len(w.chats) >= maxTrackedChats {
+		clear(w.chats)
+	}
+	for _, item := range items {
+		c, ok := item.Object()
+		if !ok || c == nil || c.Plan() == nil {
+			continue
+		}
+		idVal, ok := c.Field("id")
+		if !ok {
+			continue
+		}
+		id, ok := idVal.Int64()
+		if !ok || id == 0 {
+			continue
+		}
+		var title, username string
+		var hash int64
+		if v, ok := c.Field("title"); ok {
+			title, _ = v.String()
+		}
+		if v, ok := c.Field("username"); ok {
+			username, _ = v.String()
+		}
+		if v, ok := c.Field("access_hash"); ok {
+			hash, _ = v.Int64()
+		}
+		kind := "group"
+		if c.Plan().Name == "channel" {
+			if v, ok := c.Field("megagroup"); ok {
+				if mega, _ := v.True(); mega {
+					kind = "supergroup"
+				} else {
+					kind = "channel"
+				}
+			} else {
+				kind = "channel"
+			}
+		}
+		w.chats[id] = chatInfo{Kind: kind, Title: title, Username: username, AccessHash: hash}
+	}
+	w.mu.Unlock()
+}
+
+func hasActionableUpdate(obj *tlpack.Object) bool {
+	if obj == nil || obj.Plan() == nil {
+		return false
+	}
+	switch obj.Plan().Name {
+	case "updateNewMessage", "updateNewChannelMessage",
+		"updateChatParticipant", "updateChannelParticipant":
+		return true
+	case "updateShort":
+		if v, ok := obj.Field("update"); ok {
+			if sub, ok := v.Object(); ok {
+				return hasActionableUpdate(sub)
+			}
+		}
+		return false
+	case "updates", "updatesCombined":
+		if v, ok := obj.Field("updates"); ok {
+			if items, ok := v.List(); ok {
+				for _, it := range items {
+					if sub, ok := it.Object(); ok && hasActionableUpdate(sub) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
+	switch val.Name {
+	case "updates", "updatesCombined":
+		list, _ := val.Fields["updates"].([]any)
+		var out []*Envelope
+		for _, raw := range list {
+			if sub, ok := raw.(tl.Dynamic); ok {
+				out = append(out, w.extractEnvelopes(sub)...)
+			}
+		}
+		return out
+	case "updateShort":
+		if sub, ok := val.Fields["update"].(tl.Dynamic); ok {
+			return w.extractEnvelopes(sub)
+		}
+	case "updateNewMessage", "updateNewChannelMessage":
+		msg, ok := val.Fields["message"].(tl.Dynamic)
+		if !ok {
+			return nil
+		}
+		outFlag, _ := msg.Fields["out"].(bool)
+		chatID := peerID(msg.Fields["peer_id"])
+		userID := peerID(msg.Fields["from_id"])
+		if outFlag && userID == 0 {
+			userID = w.SelfID()
+		}
+		if userID == 0 {
+			userID = chatID
+		}
+		msgID, _ := asInt32(msg.Fields["id"])
+		text, _ := msg.Fields["message"].(string)
+		return []*Envelope{{
+			AccountID: w.cfg.ID,
+			SelfID:    w.SelfID(),
+			Kind:      KindMessage,
+			UserID:    userID,
+			ChatID:    chatID,
+			MessageID: msgID,
+			Outgoing:  outFlag,
+			Text:      text,
+			Raw:       msg,
+			Client:    w,
+		}}
+	case "updateChatParticipant", "updateChannelParticipant":
+		chatID, _ := asInt64(val.Fields["chat_id"])
+		if chatID == 0 {
+			chatID, _ = asInt64(val.Fields["channel_id"])
+		}
+		uid, _ := asInt64(val.Fields["user_id"])
+		return []*Envelope{{
+			AccountID: w.cfg.ID,
+			SelfID:    w.SelfID(),
+			Kind:      KindChatMember,
+			UserID:    uid,
+			ChatID:    chatID,
+			Raw:       val,
+			Client:    w,
+		}}
+	}
+	return nil
+}
+
+func isFatalSessionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, fatal := range []string{"AUTH_KEY_DUPLICATED", "AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "USER_DEACTIVATED"} {
+		if strings.Contains(msg, fatal) {
+			return true
+		}
+	}
+	return false
+}
+
+func peerID(raw any) int64 {
+	p, ok := raw.(tl.Dynamic)
+	if !ok {
+		return 0
+	}
+	for _, k := range []string{"user_id", "chat_id", "channel_id"} {
+		if v, ok := asInt64(p.Fields[k]); ok && v != 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func asInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int32:
+		return int64(n), true
+	case int:
+		return int64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func asInt32(v any) (int32, bool) {
+	switch n := v.(type) {
+	case int32:
+		return n, true
+	case int64:
+		return int32(n), true
+	case int:
+		return int32(n), true
+	default:
+		return 0, false
+	}
+}
+
+func randomInt64() int64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return int64(binary.LittleEndian.Uint64(b[:]))
+}
