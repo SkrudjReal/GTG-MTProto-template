@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,6 +20,7 @@ type RunnerConfig struct {
 	CodexEffort     string
 	AGYBin          string
 	AGYModel        string
+	AGYEffort       string
 	MaxLiveSessions int
 	Timeout         time.Duration
 }
@@ -26,8 +28,10 @@ type RunnerConfig struct {
 // AgentRunner executes Codex or AGY turns inside isolated per-profile HOME dirs
 // with bounded concurrency and live token streaming (for Telegram RichMessage drafts).
 type AgentRunner struct {
-	cfg   RunnerConfig
-	slots chan struct{}
+	cfg        RunnerConfig
+	slots      chan struct{}
+	modelMu    sync.RWMutex
+	modelCache map[string]cachedModelList
 }
 
 func NewAgentRunner(cfg RunnerConfig) *AgentRunner {
@@ -38,16 +42,19 @@ func NewAgentRunner(cfg RunnerConfig) *AgentRunner {
 		cfg.CodexBin = "codex"
 	}
 	if cfg.CodexModel == "" {
-		cfg.CodexModel = "gpt-5.4"
+		cfg.CodexModel = DefaultCodexModel
 	}
 	if cfg.CodexEffort == "" {
-		cfg.CodexEffort = "medium"
+		cfg.CodexEffort = DefaultCodexEffort
 	}
 	if cfg.AGYBin == "" {
 		cfg.AGYBin = "agy"
 	}
 	if cfg.AGYModel == "" {
-		cfg.AGYModel = "gemini-3.8-flash"
+		cfg.AGYModel = DefaultAGYModel
+	}
+	if cfg.AGYEffort == "" {
+		cfg.AGYEffort = DefaultAGYEffort
 	}
 	if cfg.MaxLiveSessions <= 0 {
 		cfg.MaxLiveSessions = 4
@@ -56,10 +63,14 @@ func NewAgentRunner(cfg RunnerConfig) *AgentRunner {
 		cfg.Timeout = 180 * time.Second
 	}
 	return &AgentRunner{
-		cfg:   cfg,
-		slots: make(chan struct{}, cfg.MaxLiveSessions),
+		cfg:        cfg,
+		slots:      make(chan struct{}, cfg.MaxLiveSessions),
+		modelCache: make(map[string]cachedModelList, 2),
 	}
 }
+
+func (r *AgentRunner) DefaultCodexModel() string { return r.cfg.CodexModel }
+func (r *AgentRunner) DefaultAGYModel() string   { return r.cfg.AGYModel }
 
 // StreamCodex runs `codex exec --json` in an isolated CODEX_HOME for profile
 // and emits text deltas to the returned channel.
@@ -89,6 +100,9 @@ func (r *AgentRunner) StreamAGY(ctx context.Context, profile, prompt string, mcp
 		"-p", prompt,
 		"--model", r.cfg.AGYModel,
 		"--output-format", "stream-json",
+	}
+	if r.cfg.AGYEffort != "" {
+		args = append(args, "--effort", r.cfg.AGYEffort)
 	}
 	return r.streamSubprocess(ctx, r.cfg.AGYBin, args, iso.Env(), parseAGYJSONLine)
 }

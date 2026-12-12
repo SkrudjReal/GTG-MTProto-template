@@ -95,6 +95,8 @@ func (r *Router) handleMessage(ctx context.Context, env *supervisor.Envelope) er
 		return r.cmdDecide(ctx, env, args)
 	case "embed":
 		return r.cmdEmbed(ctx, env, args)
+	case "models":
+		return r.cmdModels(ctx, env, args)
 	default:
 		return nil
 	}
@@ -149,11 +151,12 @@ func (r *Router) cmdHelp(ctx context.Context, env *supervisor.Envelope) error {
 			rich.Concat(rich.Code(rich.Plain(p+"ai")), rich.Plain(" — Stream Codex/AGY OAuth (isolated per-account HOME)")),
 			rich.Concat(rich.Code(rich.Plain(p+"decide")), rich.Plain(" — Calibrated Jev/Luna/Gemini/Laya decision table")),
 			rich.Concat(rich.Code(rich.Plain(p+"embed")), rich.Plain(" — Gemini Embeddings index + cosine search")),
+			rich.Concat(rich.Code(rich.Plain(p+"models")), rich.Plain(" — Discover live Codex & AGY CLI models")),
 		).
-		CodeBlock("text", fmt.Sprintf("%sstart   # also accepts /start\n%shelp    # also accepts /help\n%sstatus\n%schats\n%sai [codex|agy] <prompt>\n%sdecide <text>\n%sembed <add|search> <text>", p, p, p, p, p, p, p)).
+		CodeBlock("text", fmt.Sprintf("%sstart   # also accepts /start\n%shelp    # also accepts /help\n%sstatus\n%schats\n%sai [codex|agy] <prompt>\n%smodels [codex|agy|all] [refresh]\n%sdecide <text>\n%sembed <add|search> <text>", p, p, p, p, p, p, p, p)).
 		FallbackHTML(fmt.Sprintf(
-			"%s <b>Userbot Commands</b>\n• <code>%sstart</code> — Pool summary\n• <code>%shelp</code> — This guide\n• <code>%sstatus</code> — All accounts health\n• <code>%schats</code> — Tracked groups\n• <code>%sai</code> — Codex/AGY OAuth stream\n• <code>%sdecide</code> — Calibrated decision\n• <code>%sembed</code> — Gemini Embeddings",
-			rich.Icons.Terminal.HTML(), p, p, p, p, p, p, p,
+			"%s <b>Userbot Commands</b>\n• <code>%sstart</code> — Pool summary\n• <code>%shelp</code> — This guide\n• <code>%sstatus</code> — All accounts health\n• <code>%schats</code> — Tracked groups\n• <code>%sai</code> — Codex/AGY OAuth stream\n• <code>%smodels</code> — Live Codex/AGY models\n• <code>%sdecide</code> — Calibrated decision\n• <code>%sembed</code> — Gemini Embeddings",
+			rich.Icons.Terminal.HTML(), p, p, p, p, p, p, p, p,
 		))
 
 	return r.replyOrEditRich(ctx, env, rm)

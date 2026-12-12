@@ -192,7 +192,7 @@ func (m *Message) FallbackHTML(html string) *Message {
 }
 
 func (m *Message) Title(parts ...tl.Dynamic) *Message {
-	m.blocks = append(m.blocks, tl.Dynamic{Name: "pageBlockTitle", Fields: map[string]any{"text": wrap(parts...)}})
+	m.blocks = append(m.blocks, tl.Dynamic{Name: "pageBlockHeading1", Fields: map[string]any{"text": wrap(parts...)}})
 	return m
 }
 
@@ -302,6 +302,10 @@ func (m *Message) BuildTL() tl.Dynamic {
 		Name:   "inputRichMessage",
 		Fields: map[string]any{"flags": int32(0), "blocks": m.blocks},
 	}
+}
+
+func (m *Message) RawFallbackHTML() string {
+	return m.fallback
 }
 
 func (m *Message) FallbackText() (string, []any, error) {

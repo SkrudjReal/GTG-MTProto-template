@@ -140,3 +140,17 @@ func TestGeminiEmbeddingsAndVectorIndex(t *testing.T) {
 		t.Fatalf("unexpected top hit: %+v", top)
 	}
 }
+
+func TestModelParsersForCodexAndAGY(t *testing.T) {
+	agyRaw := "Fetching available models...\ngemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\ngemini-4-neon-high\tGemini 4 Neon (High)\n"
+	agyModels := ai.ParseAGYModelsOutput(agyRaw)
+	if len(agyModels) != 2 || agyModels[0].ID != "gemini-4-hydrogen-medium" || agyModels[0].Provider != "agy" {
+		t.Fatalf("unexpected AGY models parsed: %+v", agyModels)
+	}
+
+	codexCache := []byte(`{"models":[{"slug":"gpt-6-luna","visibility":"list","default_reasoning_level":"medium"},{"slug":"gpt-reserve","visibility":"hide","default_reasoning_level":"medium"}]}`)
+	codexModels := ai.ParseCodexModelsCache(codexCache)
+	if len(codexModels) != 1 || codexModels[0].ID != "gpt-6-luna" || codexModels[0].DefaultEffort != "medium" {
+		t.Fatalf("unexpected Codex models parsed: %+v", codexModels)
+	}
+}

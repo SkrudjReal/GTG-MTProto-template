@@ -161,3 +161,48 @@ func (r *Router) cmdEmbed(ctx context.Context, env *supervisor.Envelope, args st
 		return env.Client.SendHTML(ctx, env.ChatID, rich.Icons.Terminal.HTML()+" Usage: <code>.embed add &lt;note&gt;</code> or <code>.embed search &lt;query&gt;</code>")
 	}
 }
+
+// cmdModels discovers live available models from Codex CLI and Antigravity (agy) CLI.
+// Usage: .models [codex|agy|all] [refresh]
+func (r *Router) cmdModels(ctx context.Context, env *supervisor.Envelope, args string) error {
+	if r.aiRunner == nil {
+		return env.Client.SendHTML(ctx, env.ChatID, rich.Icons.Warning.HTML()+" AI runner is disabled.")
+	}
+	provider := "all"
+	refresh := false
+	for _, tok := range strings.Fields(strings.ToLower(args)) {
+		switch tok {
+		case "codex", "agy", "all":
+			provider = tok
+		case "refresh", "reload":
+			refresh = true
+		}
+	}
+	models, err := r.aiRunner.ListModels(ctx, provider, refresh)
+	if err != nil {
+		return env.Client.SendHTML(ctx, env.ChatID, fmt.Sprintf("%s Model discovery error: <code>%s</code>", rich.Icons.Warning.HTML(), err.Error()))
+	}
+	rows := [][]rich.TableCell{
+		{{Text: rich.Bold(rich.Plain("Provider")), Header: true}, {Text: rich.Bold(rich.Plain("Model ID")), Header: true}},
+	}
+	limit := len(models)
+	if limit > 20 {
+		limit = 20
+	}
+	for _, m := range models[:limit] {
+		rows = append(rows, []rich.TableCell{
+			{Text: rich.Plain(m.Provider)},
+			{Text: rich.Code(rich.Plain(m.ID))},
+		})
+	}
+	rm := rich.NewMessage().
+		Title(rich.Emoji(rich.Icons.Sparkle), rich.Plain(" Live CLI Models")).
+		Paragraph(
+			rich.Plain("Defaults: Codex="), rich.Code(rich.Plain(r.aiRunner.DefaultCodexModel())),
+			rich.Plain(" · AGY="), rich.Code(rich.Plain(r.aiRunner.DefaultAGYModel())),
+		).
+		Table(fmt.Sprintf("Discovered (%d)", len(models)), true, true, true, rows).
+		FallbackHTML(fmt.Sprintf("%s Discovered <b>%d</b> models (Codex=<code>%s</code>, AGY=<code>%s</code>)",
+			rich.Icons.Sparkle.HTML(), len(models), r.aiRunner.DefaultCodexModel(), r.aiRunner.DefaultAGYModel()))
+	return r.replyOrEditRich(ctx, env, rm)
+}

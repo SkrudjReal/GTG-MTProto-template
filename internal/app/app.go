@@ -77,6 +77,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 		CodexEffort:     cfg.CodexEffort,
 		AGYBin:          cfg.AGYBin,
 		AGYModel:        cfg.AGYModel,
+		AGYEffort:       cfg.AGYEffort,
 		MaxLiveSessions: cfg.AIMaxLiveSessions,
 		Timeout:         cfg.AITimeout,
 	})

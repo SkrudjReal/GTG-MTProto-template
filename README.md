@@ -38,7 +38,8 @@ Production-ready **multi-account MTProto 2.0 userbot** template built on [i-exec
 
 ## AI module
 
-- **Per-`(account_id, chat_id)` Isolated OAuth `HOME` (`internal/ai/oauth_home.go`)**: isolates **Codex OAuth** (`CODEX_HOME`) and **AGY OAuth** (`HOME/.gemini/antigravity-cli`) across every userbot and chat inside the shared process, streaming output through `messages.setTyping` + `inputSendMessageRichMessageDraftAction`.
+- **Per-`(account_id, chat_id)` Isolated OAuth `HOME` (`internal/ai/oauth_home.go`)**: isolates **Codex OAuth** (`CODEX_HOME`, default `gpt-6-luna` / `medium`) and **AGY OAuth** (`HOME/.gemini/antigravity-cli`, default `gemini-4-hydrogen-medium` / `medium`) across every userbot and chat inside the shared process, streaming output through `messages.setTyping` + `inputSendMessageRichMessageDraftAction`.
+- **Dynamic CLI Model Discovery (`internal/ai/models.go`)**: `.models [codex|agy|all] [refresh]` queries live models from `codex app-server` (`model/list` + `models_cache.json` fallback) and `agy models` with TTL caching.
 - **Calibrated Decisions (`internal/ai/decision.go`)**: **Luna**, **Jev** (with kill-switch), **Gemini Decision**, and **Laya** (with SSRF guard) with TTL cache, concurrency semaphore, and circuit-breaker.
 - **Gemini Embeddings (`internal/ai/embeddings.go`)**: `gemini-embedding-001` (`:embedContent` / `:batchEmbedContents`) + `CosineSimilarity` + bounded `VectorIndex`.
 
@@ -49,6 +50,7 @@ Production-ready **multi-account MTProto 2.0 userbot** template built on [i-exec
 - `.status` — live health table of every userbot in the process
 - `.chats` — active groups tracked automatically per `(account_id, chat_id)` in DB
 - `.ai [codex|agy] <prompt>` — isolated OAuth agent streamed via Layer 236 RichMessage drafts
+- `.models [codex|agy|all] [refresh]` — discover live Codex & AGY CLI models
 - `.decide <text>` — calibrated decision rendered in `pageBlockTable`
 - `.embed add|search <text>` — Gemini Embeddings semantic index and top-K search
 

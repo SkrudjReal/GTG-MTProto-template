@@ -364,26 +364,19 @@ func (w *AccountWorker) SendRichMessage(ctx context.Context, chatID int64, rm *r
 	if !ok {
 		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
 	}
-	flags := int32(1 << 23)
-	text, ents, err := rm.FallbackText()
-	if err != nil {
-		return err
-	}
-	if text == "" {
-		text = "GTG RichMessage"
-	}
 	fields := map[string]any{
+		"flags":        int32(1 << 23),
 		"peer":         peer,
-		"message":      text,
+		"message":      "",
 		"random_id":    randomInt64(),
 		"rich_message": rm.BuildTL(),
 	}
-	if len(ents) > 0 {
-		flags |= 1 << 3
-		fields["entities"] = ents
+	_, err := w.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
+	if err != nil && strings.Contains(err.Error(), "RICH_MESSAGE_") {
+		if fb := rm.RawFallbackHTML(); fb != "" {
+			return w.SendHTML(ctx, chatID, fb)
+		}
 	}
-	fields["flags"] = flags
-	_, err = w.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
 	return err
 }
 
@@ -392,26 +385,14 @@ func (w *AccountWorker) EditRichMessage(ctx context.Context, chatID int64, msgID
 	if !ok {
 		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
 	}
-	flags := int32((1 << 11) | (1 << 23))
-	text, ents, err := rm.FallbackText()
-	if err != nil {
-		return err
-	}
-	if text == "" {
-		text = "GTG RichMessage"
-	}
 	fields := map[string]any{
+		"flags":        int32((1 << 11) | (1 << 23)),
 		"peer":         peer,
 		"id":           msgID,
-		"message":      text,
+		"message":      "",
 		"rich_message": rm.BuildTL(),
 	}
-	if len(ents) > 0 {
-		flags |= 1 << 3
-		fields["entities"] = ents
-	}
-	fields["flags"] = flags
-	_, err = w.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
+	_, err := w.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
 	return err
 }
 

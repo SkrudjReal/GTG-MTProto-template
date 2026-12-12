@@ -82,6 +82,7 @@ type Config struct {
 	CodexEffort        string
 	AGYBin             string
 	AGYModel           string
+	AGYEffort          string
 	AIMaxLiveSessions  int
 	AITimeout          time.Duration
 	AIDecisionProvider string // off | luna | jev | gemini | laya
@@ -130,10 +131,11 @@ func Load() (Config, error) {
 		AIHomesDir:         envStr("AI_HOMES_DIR", "./data/ai-homes"),
 		AIDefaultBackend:   strings.ToLower(envStr("AI_DEFAULT_BACKEND", "codex")),
 		CodexBin:           envStr("CODEX_BIN", "codex"),
-		CodexModel:         envStr("CODEX_MODEL", "gpt-5.4"),
+		CodexModel:         envStr("CODEX_MODEL", "gpt-6-luna"),
 		CodexEffort:        envStr("CODEX_REASONING_EFFORT", "medium"),
 		AGYBin:             envStr("AGY_BIN", "agy"),
-		AGYModel:           envStr("AGY_MODEL", "gemini-3.8-flash"),
+		AGYModel:           envStr("AGY_MODEL", "gemini-4-hydrogen-medium"),
+		AGYEffort:          envStr("AGY_REASONING_EFFORT", "medium"),
 		AIMaxLiveSessions:  envInt("AI_MAX_LIVE_SESSIONS", 4),
 		AITimeout:          envDuration("AI_TIMEOUT", 180*time.Second),
 		AIDecisionProvider: strings.ToLower(envStr("AI_DECISION_PROVIDER", "off")),
