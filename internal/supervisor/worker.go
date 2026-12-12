@@ -233,7 +233,17 @@ func (w *AccountWorker) runOnce(ctx context.Context) error {
 	w.setState(StatusOnline, nil)
 	w.log.Info("userbot account online", "self_id", w.SelfID(), "dc", cliCfg.DC)
 
-	return managed.RunUpdates(ctx, func(uCtx context.Context, res *client.ObjectResult) error {
+	// Keep MTProto TCP connection alive across Telegram's ~90s idle timeout.
+	sessCtx, cancelSess := context.WithCancel(ctx)
+	defer cancelSess()
+	go func() {
+		if kaErr := managed.KeepAlive(sessCtx, 40*time.Second); kaErr != nil && sessCtx.Err() == nil {
+			w.log.Warn("mtproto keepalive stopped", "err", kaErr)
+			cancelSess()
+		}
+	}()
+
+	return managed.RunUpdates(sessCtx, func(uCtx context.Context, res *client.ObjectResult) error {
 		if res == nil || res.Object() == nil {
 			return nil
 		}
