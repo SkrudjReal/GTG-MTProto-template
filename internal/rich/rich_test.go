@@ -65,3 +65,26 @@ func TestUserbotRichMessageEncodesAgainstLayer236(t *testing.T) {
 		t.Fatalf("Encode Layer 236 RichMessage draft action failed: %v", err)
 	}
 }
+
+func TestUserbotEmbeddedEmojiCatalogAndWhiteIcons(t *testing.T) {
+	cat := rich.DefaultCatalog()
+	if cat.Len() < 1700 {
+		t.Fatalf("expected 1748 embedded described emojis, got %d", cat.Len())
+	}
+	for _, icon := range []rich.CustomEmoji{
+		rich.Icons.Sparkle, rich.Icons.Rocket, rich.Icons.Shield, rich.Icons.Terminal,
+		rich.Icons.Group, rich.Icons.Check, rich.Icons.Warning, rich.Icons.Account,
+		rich.Icons.Settings, rich.Icons.Refresh, rich.Icons.Back, rich.Icons.Wallet,
+	} {
+		entry, ok := cat.ByID(icon.ID)
+		if !ok || !entry.TextColor || entry.Pack != "tgiosicons" {
+			t.Fatalf("expected adaptive white tgiosicons for %d, got ok=%v entry=%+v", icon.ID, ok, entry)
+		}
+	}
+	for _, q := range []string{"настройки", "обновить", "поиск", "оплата", "удалить"} {
+		picked := rich.PickWhite(q)
+		if entry, ok := cat.ByID(picked.ID); !ok || !entry.White {
+			t.Fatalf("PickWhite(%q) failed: %+v", q, picked)
+		}
+	}
+}

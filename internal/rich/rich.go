@@ -28,24 +28,67 @@ func (e CustomEmoji) RichText() tl.Dynamic {
 	}
 }
 
+// Icons provides a cohesive, minimalist white adaptive Telegram iOS icon palette
+// (all verified from `tgiosicons` with `text_color: true`). Use PickWhite(query)
+// or PickSemantic(query, packs...) to pick from the embedded 1,748-emoji catalog.
 var Icons = struct {
 	Sparkle  CustomEmoji
 	Rocket   CustomEmoji
+	Telegram CustomEmoji
 	Shield   CustomEmoji
 	Terminal CustomEmoji
+	Command  CustomEmoji
+	WebApp   CustomEmoji
+	Link     CustomEmoji
+	Search   CustomEmoji
 	Group    CustomEmoji
 	Check    CustomEmoji
 	Warning  CustomEmoji
+	Close    CustomEmoji
+	Delete   CustomEmoji
 	Account  CustomEmoji
+	Settings CustomEmoji
+	Refresh  CustomEmoji
+	Back     CustomEmoji
+	Wallet   CustomEmoji
+	TON      CustomEmoji
+	List     CustomEmoji
+	Copy     CustomEmoji
+	Edit     CustomEmoji
+	Info     CustomEmoji
+	Help     CustomEmoji
+	Bot      CustomEmoji
+	Chat     CustomEmoji
+	Lock     CustomEmoji
 }{
-	Sparkle:  CustomEmoji{ID: 5368324170671202286, Fallback: "✨"},
-	Rocket:   CustomEmoji{ID: 5372917041193828849, Fallback: "🚀"},
-	Shield:   CustomEmoji{ID: 5373107480043724304, Fallback: "🛡️"},
-	Terminal: CustomEmoji{ID: 5208968969750330825, Fallback: "⚡"},
-	Group:    CustomEmoji{ID: 6032594876506312598, Fallback: "👥"},
-	Check:    CustomEmoji{ID: 6138879610386912023, Fallback: "✅"},
-	Warning:  CustomEmoji{ID: 5416032847783799335, Fallback: "⚠️"},
-	Account:  CustomEmoji{ID: 5415968693857298117, Fallback: "👤"},
+	Sparkle:  CustomEmoji{ID: 6028338546736107668, Fallback: "⭐️"},
+	Rocket:   CustomEmoji{ID: 5920515922505765329, Fallback: "⚡️"},
+	Telegram: CustomEmoji{ID: 6028346797368283073, Fallback: "✈️"},
+	Shield:   CustomEmoji{ID: 6030445631921721471, Fallback: "🛡️"},
+	Terminal: CustomEmoji{ID: 5940433880585605708, Fallback: "⚡"},
+	Command:  CustomEmoji{ID: 5962952497197748583, Fallback: "⌘"},
+	WebApp:   CustomEmoji{ID: 6034834092065821141, Fallback: "🪟"},
+	Link:     CustomEmoji{ID: 6028171274939797252, Fallback: "🔗"},
+	Search:   CustomEmoji{ID: 6032850693348399258, Fallback: "🔎"},
+	Group:    CustomEmoji{ID: 6033125983572201397, Fallback: "👥"},
+	Check:    CustomEmoji{ID: 5774022692642492953, Fallback: "✅"},
+	Warning:  CustomEmoji{ID: 6030563507299160824, Fallback: "⚠️"},
+	Close:    CustomEmoji{ID: 5774077015388852135, Fallback: "❌"},
+	Delete:   CustomEmoji{ID: 6039522349517115015, Fallback: "🗑"},
+	Account:  CustomEmoji{ID: 6035084557378654059, Fallback: "👤"},
+	Settings: CustomEmoji{ID: 6032742198179532882, Fallback: "⚙️"},
+	Refresh:  CustomEmoji{ID: 6030657343744644592, Fallback: "🔁"},
+	Back:     CustomEmoji{ID: 5960671702059848143, Fallback: "⬅️"},
+	Wallet:   CustomEmoji{ID: 5904462880941545555, Fallback: "🪙"},
+	TON:      CustomEmoji{ID: 5778421276024509124, Fallback: "💰"},
+	List:     CustomEmoji{ID: 5766994197705921104, Fallback: "🗂"},
+	Copy:     CustomEmoji{ID: 6034969813032374911, Fallback: "📄"},
+	Edit:     CustomEmoji{ID: 6039779802741739617, Fallback: "✏️"},
+	Info:     CustomEmoji{ID: 6028435952299413210, Fallback: "ℹ️"},
+	Help:     CustomEmoji{ID: 6030848053177486888, Fallback: "❓"},
+	Bot:      CustomEmoji{ID: 6030400221232501136, Fallback: "🤖"},
+	Chat:     CustomEmoji{ID: 6037421444789440735, Fallback: "💬"},
+	Lock:     CustomEmoji{ID: 6037249452824072506, Fallback: "🔒"},
 }
 
 func NormalizeTGEmoji(source string) string {
