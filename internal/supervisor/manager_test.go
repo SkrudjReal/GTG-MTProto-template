@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/observability"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/supervisor"
+	"github.com/i-execute/GTG-MTProto-template/internal/observability"
+	"github.com/i-execute/GTG-MTProto-template/internal/supervisor"
 )
 
 type fakeRunner struct {

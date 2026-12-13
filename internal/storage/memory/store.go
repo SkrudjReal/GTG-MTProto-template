@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/domain"
+	"github.com/i-execute/GTG-MTProto-template/internal/domain"
 )
 
 type Store struct {

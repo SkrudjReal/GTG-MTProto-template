@@ -1,13 +1,17 @@
 package config
 
 import (
+	"bufio"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/i-execute/GTG/session"
 	"gopkg.in/yaml.v3"
 )
 
@@ -21,6 +25,10 @@ type AccountConfig struct {
 	VaultKey      string        `yaml:"vault_key"`
 	SessionName   string        `yaml:"session_name"`
 	DC            int           `yaml:"dc"`
+	DeviceModel   string        `yaml:"device_model"`
+	SystemVersion string        `yaml:"system_version"`
+	AppVersion    string        `yaml:"app_version"`
+	Language      string        `yaml:"language"`
 	ProxyAddr     string        `yaml:"proxy_addr"`
 	ProxySecret   string        `yaml:"proxy_secret"`
 	CommandPrefix string        `yaml:"command_prefix"`
@@ -100,6 +108,8 @@ type Config struct {
 }
 
 func Load() (Config, error) {
+	_ = LoadDotEnv(".env")
+
 	cfg := Config{
 		AppName:            envStr("APP_NAME", "gtg-mtproto-userbot-pool"),
 		Env:                envStr("APP_ENV", "dev"),
@@ -152,29 +162,43 @@ func Load() (Config, error) {
 		GeminiEmbedDim:     envInt("GEMINI_EMBED_DIM", 768),
 	}
 
-	raw, err := os.ReadFile(cfg.AccountsPath)
+	accounts, err := LoadAccounts(cfg.AccountsPath, cfg.ThrottleBurst, cfg.ThrottleWindow)
 	if err != nil {
-		return Config{}, fmt.Errorf("config: read %s: %w", cfg.AccountsPath, err)
+		return Config{}, err
 	}
+	cfg.Accounts = accounts
+	return cfg, nil
+}
+
+// LoadAccounts reads accounts.yaml with ${VAR} / ${VAR:-default} env expansion
+// and applies per-account defaults (including a randomized iPhone device
+// identity when device_model is omitted or set to "random").
+func LoadAccounts(path string, defaultBurst int, defaultWindow time.Duration) ([]AccountConfig, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: read %s: %w", path, err)
+	}
+	expanded := ExpandEnv(string(raw))
 	var af AccountsFile
-	if err := yaml.Unmarshal(raw, &af); err != nil {
-		return Config{}, fmt.Errorf("config: parse %s: %w", cfg.AccountsPath, err)
+	if err := yaml.Unmarshal([]byte(expanded), &af); err != nil {
+		return nil, fmt.Errorf("config: parse %s: %w", path, err)
 	}
 
+	var out []AccountConfig
 	seen := make(map[string]struct{})
 	for _, acc := range af.Accounts {
 		if !acc.Enabled {
 			continue
 		}
 		if acc.ID == "" {
-			return Config{}, errors.New("config: enabled account missing id")
+			return nil, errors.New("config: enabled account missing id")
 		}
 		if _, dup := seen[acc.ID]; dup {
-			return Config{}, fmt.Errorf("config: duplicate account id %q", acc.ID)
+			return nil, fmt.Errorf("config: duplicate account id %q", acc.ID)
 		}
 		seen[acc.ID] = struct{}{}
 		if acc.APIID <= 0 || acc.APIHash == "" || acc.VaultPath == "" {
-			return Config{}, fmt.Errorf("config: account %q requires api_id, api_hash, and vault_path", acc.ID)
+			return nil, fmt.Errorf("config: account %q requires api_id, api_hash, and vault_path", acc.ID)
 		}
 		if acc.SessionName == "" {
 			acc.SessionName = acc.ID
@@ -182,21 +206,198 @@ func Load() (Config, error) {
 		if acc.DC <= 0 {
 			acc.DC = 2
 		}
+		if acc.DeviceModel == "" || strings.EqualFold(acc.DeviceModel, "random") {
+			acc.DeviceModel = RandomIPhoneModel()
+		}
+		if acc.SystemVersion == "" || strings.EqualFold(acc.SystemVersion, "random") {
+			acc.SystemVersion = acc.DeviceModel
+		}
+		if acc.AppVersion == "" {
+			acc.AppVersion = "1.0.0 x64"
+		}
+		if acc.Language == "" {
+			acc.Language = "en"
+		}
 		if acc.CommandPrefix == "" {
 			acc.CommandPrefix = "."
 		}
 		if acc.ThrottleBurst <= 0 {
-			acc.ThrottleBurst = cfg.ThrottleBurst
+			acc.ThrottleBurst = defaultBurst
 		}
 		if acc.ThrottleWin <= 0 {
-			acc.ThrottleWin = cfg.ThrottleWindow
+			acc.ThrottleWin = defaultWindow
 		}
-		cfg.Accounts = append(cfg.Accounts, acc)
+		out = append(out, acc)
 	}
-	if len(cfg.Accounts) == 0 {
-		return Config{}, errors.New("config: at least one enabled account is required in accounts.yaml")
+	if len(out) == 0 {
+		return nil, errors.New("config: at least one enabled account is required in accounts.yaml")
 	}
-	return cfg, nil
+	return out, nil
+}
+
+// ProductionDCs returns verified Telegram production DC 1..5 endpoints
+// (DC 3 is 149.154.175.100, DC 4 is 149.154.167.91 — correcting the swapped
+// DC3/DC4 entries in GTG's default session.ProductionDCs).
+func ProductionDCs() []session.DC {
+	return []session.DC{
+		{ID: 1, Address: "149.154.175.50", Port: 443},
+		{ID: 2, Address: "149.154.167.51", Port: 443},
+		{ID: 3, Address: "149.154.175.100", Port: 443},
+		{ID: 4, Address: "149.154.167.91", Port: 443},
+		{ID: 5, Address: "91.108.56.130", Port: 443},
+	}
+}
+
+// RandomIPhoneModel generates a random iPhone model string
+// ("iPhone 11..18", "Pro", "Pro Max").
+func RandomIPhoneModel() string {
+	nBig, err := rand.Int(rand.Reader, big.NewInt(8))
+	num := 15
+	if err == nil {
+		num = 11 + int(nBig.Int64())
+	}
+	vBig, err := rand.Int(rand.Reader, big.NewInt(3))
+	variant := 0
+	if err == nil {
+		variant = int(vBig.Int64())
+	}
+	switch variant {
+	case 1:
+		return fmt.Sprintf("iPhone %d Pro", num)
+	case 2:
+		return fmt.Sprintf("iPhone %d Pro Max", num)
+	default:
+		return fmt.Sprintf("iPhone %d", num)
+	}
+}
+
+// LoadDotEnv loads KEY=VALUE pairs from path into the process environment
+// without overwriting variables that are already set. Missing files are ignored.
+func LoadDotEnv(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		}
+		idx := strings.IndexByte(line, '=')
+		if idx <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:idx])
+		val := strings.TrimSpace(line[idx+1:])
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		} else if hash := strings.Index(val, " #"); hash >= 0 {
+			val = strings.TrimSpace(val[:hash])
+		}
+		if key == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(key); !exists {
+			_ = os.Setenv(key, val)
+		}
+	}
+	return sc.Err()
+}
+
+// ExpandEnv expands ${VAR} and ${VAR:-default} placeholders against process env.
+func ExpandEnv(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	for i := 0; i < len(src); {
+		if src[i] == '$' && i+1 < len(src) && src[i+1] == '{' {
+			end := strings.IndexByte(src[i+2:], '}')
+			if end >= 0 {
+				expr := src[i+2 : i+2+end]
+				name, def, hasDef := strings.Cut(expr, ":-")
+				if v, ok := os.LookupEnv(name); ok && v != "" {
+					b.WriteString(v)
+				} else if hasDef {
+					b.WriteString(def)
+				}
+				i += end + 3
+				continue
+			}
+		}
+		b.WriteByte(src[i])
+		i++
+	}
+	return b.String()
+}
+
+// UpdateAccountPrefix updates command_prefix for accountID in accounts.yaml
+// in-place without expanding ${VAR} placeholders or stripping comments.
+func UpdateAccountPrefix(path, accountID, newPrefix string) error {
+	if path == "" || accountID == "" || newPrefix == "" {
+		return errors.New("config: path, accountID, and newPrefix are required")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("config: read %s: %w", path, err)
+	}
+	lines := strings.Split(string(raw), "\n")
+	inTarget := false
+	updated := false
+	insertIdx := -1
+	indent := "    "
+	quoted := strconv.Quote(newPrefix)
+
+	for i, line := range lines {
+		clean := strings.TrimRight(line, "\r")
+		trimmed := strings.TrimSpace(clean)
+		if strings.HasPrefix(trimmed, "- id:") {
+			idVal := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "- id:")), `"'`)
+			if inTarget {
+				break
+			}
+			if idVal == accountID {
+				inTarget = true
+				insertIdx = i
+			}
+			continue
+		}
+		if !inTarget {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "command_prefix:") {
+			leadLen := len(clean) - len(strings.TrimLeft(clean, " \t"))
+			lines[i] = clean[:leadLen] + "command_prefix: " + quoted
+			updated = true
+			break
+		}
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			leadLen := len(clean) - len(strings.TrimLeft(clean, " \t"))
+			if leadLen > 0 {
+				indent = clean[:leadLen]
+			}
+			insertIdx = i
+		}
+	}
+	if !inTarget {
+		return fmt.Errorf("config: account %q not found in %s", accountID, path)
+	}
+	if !updated && insertIdx >= 0 {
+		inserted := make([]string, 0, len(lines)+1)
+		inserted = append(inserted, lines[:insertIdx+1]...)
+		inserted = append(inserted, indent+"command_prefix: "+quoted)
+		inserted = append(inserted, lines[insertIdx+1:]...)
+		lines = inserted
+	}
+	out := strings.Join(lines, "\n")
+	return os.WriteFile(path, []byte(out), 0o600)
 }
 
 func envStr(key, def string) string {

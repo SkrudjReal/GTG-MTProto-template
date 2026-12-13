@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/rich"
+	"github.com/i-execute/GTG-MTProto-template/internal/rich"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -21,10 +21,12 @@ const (
 
 // AccountSnapshot is a read-only view exposed to .status, Prometheus, and Mini App API.
 type AccountSnapshot struct {
-	ID          string        `json:"id"`
-	SelfID      int64         `json:"self_id"`
-	Username    string        `json:"username,omitempty"`
-	DC          int           `json:"dc"`
+	ID            string        `json:"id"`
+	SelfID        int64         `json:"self_id"`
+	Username      string        `json:"username,omitempty"`
+	DisplayName   string        `json:"display_name,omitempty"`
+	CommandPrefix string        `json:"command_prefix,omitempty"`
+	DC            int           `json:"dc"`
 	Status      AccountStatus `json:"status"`
 	LastError   string        `json:"last_error,omitempty"`
 	StartedAt   time.Time     `json:"started_at"`

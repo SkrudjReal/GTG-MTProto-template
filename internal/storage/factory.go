@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/config"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/domain"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/storage/memory"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/storage/mongo"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/storage/mysql"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/storage/postgres"
+	"github.com/i-execute/GTG-MTProto-template/internal/config"
+	"github.com/i-execute/GTG-MTProto-template/internal/domain"
+	"github.com/i-execute/GTG-MTProto-template/internal/storage/memory"
+	"github.com/i-execute/GTG-MTProto-template/internal/storage/mongo"
+	"github.com/i-execute/GTG-MTProto-template/internal/storage/mysql"
+	"github.com/i-execute/GTG-MTProto-template/internal/storage/postgres"
 )
 
 func Open(ctx context.Context, cfg config.Config) (domain.Repository, error) {

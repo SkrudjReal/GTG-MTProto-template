@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/ai"
+	"github.com/i-execute/GTG-MTProto-template/internal/ai"
 )
 
 func TestIsolatedCodexAndAGYHome(t *testing.T) {

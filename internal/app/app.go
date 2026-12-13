@@ -8,16 +8,17 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/ai"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/broker"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/cache"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/config"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/modules"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/observability"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/storage"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/supervisor"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/webapp"
+	"github.com/i-execute/GTG-MTProto-template/internal/ai"
+	"github.com/i-execute/GTG-MTProto-template/internal/broker"
+	"github.com/i-execute/GTG-MTProto-template/internal/cache"
+	"github.com/i-execute/GTG-MTProto-template/internal/config"
+	"github.com/i-execute/GTG-MTProto-template/internal/domain"
+	"github.com/i-execute/GTG-MTProto-template/internal/middleware"
+	"github.com/i-execute/GTG-MTProto-template/internal/modules"
+	"github.com/i-execute/GTG-MTProto-template/internal/observability"
+	"github.com/i-execute/GTG-MTProto-template/internal/storage"
+	"github.com/i-execute/GTG-MTProto-template/internal/supervisor"
+	"github.com/i-execute/GTG-MTProto-template/internal/webapp"
 )
 
 func Run(ctx context.Context, cfg config.Config) error {
@@ -70,6 +71,21 @@ func Run(ctx context.Context, cfg config.Config) error {
 	)
 
 	mgr = supervisor.NewManager(cfg.EventQueueSize, cfg.WorkerCount, log, metrics, handler)
+	mgr.SetChatSyncHook(func(sCtx context.Context, accountID string, chatID, accessHash int64, kind, title, username string) {
+		k := domain.ChatKind(kind)
+		if k == "" {
+			k = domain.ChatGroup
+		}
+		_ = repo.UpsertChat(sCtx, domain.Chat{
+			AccountID:  accountID,
+			ChatID:     chatID,
+			AccessHash: accessHash,
+			Kind:       k,
+			Title:      title,
+			Username:   username,
+			Status:     domain.ChatStatusActive,
+		})
+	})
 	aiRunner := ai.NewAgentRunner(ai.RunnerConfig{
 		HomesBaseDir:    cfg.AIHomesDir,
 		CodexBin:        cfg.CodexBin,

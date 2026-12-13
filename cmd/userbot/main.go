@@ -7,8 +7,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/app"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/config"
+	"github.com/i-execute/GTG-MTProto-template/internal/app"
+	"github.com/i-execute/GTG-MTProto-template/internal/config"
 )
 
 func main() {

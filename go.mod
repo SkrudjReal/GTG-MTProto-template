@@ -1,4 +1,4 @@
-module github.com/SkrudjReal/gtg-mtproto-template
+module github.com/i-execute/GTG-MTProto-template
 
 go 1.27.4
 

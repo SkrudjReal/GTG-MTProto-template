@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/domain"
+	"github.com/i-execute/GTG-MTProto-template/internal/domain"
 	_ "github.com/go-sql-driver/mysql"
 )
 

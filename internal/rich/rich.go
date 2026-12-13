@@ -142,6 +142,29 @@ func Code(inner tl.Dynamic) tl.Dynamic {
 
 func Emoji(e CustomEmoji) tl.Dynamic { return e.RichText() }
 
+// Mention builds a Layer 236 textMention#cd24cf44 node (e.g. "@username").
+func Mention(username string) tl.Dynamic {
+	u := strings.TrimPrefix(strings.TrimSpace(username), "@")
+	return tl.Dynamic{Name: "textMention", Fields: map[string]any{"text": Plain("@" + u)}}
+}
+
+// MentionName builds a Layer 236 textMentionName#1a9fbfc clickable mention by user_id.
+func MentionName(label string, userID int64) tl.Dynamic {
+	return tl.Dynamic{Name: "textMentionName", Fields: map[string]any{"text": Plain(label), "user_id": userID}}
+}
+
+// URL builds a Layer 236 textUrl#3c2884c1 clickable link node (supports https:// and tg:// URLs).
+func URL(inner tl.Dynamic, url string) tl.Dynamic {
+	return tl.Dynamic{
+		Name: "textUrl",
+		Fields: map[string]any{
+			"text":       inner,
+			"url":        url,
+			"webpage_id": int64(0),
+		},
+	}
+}
+
 // Date builds a Bot API 9.5+ textDate#a5b45e2b RichText node.
 func Date(unixSec int32, label string, relative, shortDate, shortTime bool) tl.Dynamic {
 	flags := int32(0)
@@ -292,6 +315,30 @@ func (m *Message) List(items ...tl.Dynamic) *Message {
 			Name:   "pageListItemText",
 			Fields: map[string]any{"flags": int32(0), "text": it},
 		})
+	}
+	m.blocks = append(m.blocks, tl.Dynamic{Name: "pageBlockList", Fields: map[string]any{"items": list}})
+	return m
+}
+
+// CheckItem describes one Layer 236 checkbox item inside pageBlockList.
+type CheckItem struct {
+	Text    tl.Dynamic
+	Checked bool
+}
+
+// Checklist appends a Layer 236 native checkbox list (pageListItemText#2f58683c
+// with checkbox:flags.0?true and optional checked:flags.1?true).
+func (m *Message) Checklist(items ...CheckItem) *Message {
+	list := make([]any, 0, len(items))
+	for _, it := range items {
+		flags := int32(1 << 0) // checkbox
+		fields := map[string]any{"checkbox": true, "text": it.Text}
+		if it.Checked {
+			flags |= 1 << 1 // checked
+			fields["checked"] = true
+		}
+		fields["flags"] = flags
+		list = append(list, tl.Dynamic{Name: "pageListItemText", Fields: fields})
 	}
 	m.blocks = append(m.blocks, tl.Dynamic{Name: "pageBlockList", Fields: map[string]any{"items": list}})
 	return m

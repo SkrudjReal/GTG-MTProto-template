@@ -3,21 +3,24 @@ package modules
 import (
 	"context"
 	"fmt"
+	"html"
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/ai"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/broker"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/config"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/domain"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/rich"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/supervisor"
+	"github.com/i-execute/GTG-MTProto-template/internal/ai"
+	"github.com/i-execute/GTG-MTProto-template/internal/broker"
+	"github.com/i-execute/GTG-MTProto-template/internal/config"
+	"github.com/i-execute/GTG-MTProto-template/internal/domain"
+	"github.com/i-execute/GTG-MTProto-template/internal/rich"
+	"github.com/i-execute/GTG-MTProto-template/internal/supervisor"
 	"github.com/i-execute/GTG/tl"
 )
 
 type PoolInspector interface {
 	Snapshots() []supervisor.AccountSnapshot
+	SetCommandPrefix(accountID, prefix string) error
 }
 
 type Router struct {
@@ -97,6 +100,8 @@ func (r *Router) handleMessage(ctx context.Context, env *supervisor.Envelope) er
 		return r.cmdEmbed(ctx, env, args)
 	case "models":
 		return r.cmdModels(ctx, env, args)
+	case "prefix":
+		return r.cmdPrefix(ctx, env, args)
 	default:
 		return nil
 	}
@@ -140,23 +145,24 @@ func (r *Router) cmdStart(ctx context.Context, env *supervisor.Envelope, _ strin
 }
 
 func (r *Router) cmdHelp(ctx context.Context, env *supervisor.Envelope) error {
-	p := env.Client.CommandPrefix()
+	p := formatCommandLead(env.Client.CommandPrefix())
 	rm := rich.NewMessage().
 		Title(rich.Emoji(rich.Icons.Terminal), rich.Plain(" Userbot Commands")).
 		List(
 			rich.Concat(rich.Code(rich.Plain(p+"start")), rich.Plain(" — Pool summary, RichMessage & Mini App URL")),
 			rich.Concat(rich.Code(rich.Plain(p+"help")), rich.Plain(" — Command guide with Premium Emoji")),
 			rich.Concat(rich.Code(rich.Plain(p+"status")), rich.Plain(" — Live status of all userbots in this process")),
+			rich.Concat(rich.Code(rich.Plain(p+"prefix")), rich.Plain(" — Show or change account prefixes (.<prefix> <cmd>)")),
 			rich.Concat(rich.Code(rich.Plain(p+"chats")), rich.Plain(" — Active groups stored in DB for this account")),
 			rich.Concat(rich.Code(rich.Plain(p+"ai")), rich.Plain(" — Stream Codex/AGY OAuth (isolated per-account HOME)")),
 			rich.Concat(rich.Code(rich.Plain(p+"decide")), rich.Plain(" — Calibrated Jev/Luna/Gemini/Laya decision table")),
 			rich.Concat(rich.Code(rich.Plain(p+"embed")), rich.Plain(" — Gemini Embeddings index + cosine search")),
 			rich.Concat(rich.Code(rich.Plain(p+"models")), rich.Plain(" — Discover live Codex & AGY CLI models")),
 		).
-		CodeBlock("text", fmt.Sprintf("%sstart   # also accepts /start\n%shelp    # also accepts /help\n%sstatus\n%schats\n%sai [codex|agy] <prompt>\n%smodels [codex|agy|all] [refresh]\n%sdecide <text>\n%sembed <add|search> <text>", p, p, p, p, p, p, p, p)).
+		CodeBlock("text", fmt.Sprintf("%sstart   # also accepts /start on primary\n%shelp\n%sstatus\n%sprefix [account_id] <new_prefix>\n%schats\n%sai [codex|agy] <prompt>\n%smodels [codex|agy|all] [refresh]\n%sdecide <text>\n%sembed <add|search> <text>", p, p, p, p, p, p, p, p, p)).
 		FallbackHTML(fmt.Sprintf(
-			"%s <b>Userbot Commands</b>\n• <code>%sstart</code> — Pool summary\n• <code>%shelp</code> — This guide\n• <code>%sstatus</code> — All accounts health\n• <code>%schats</code> — Tracked groups\n• <code>%sai</code> — Codex/AGY OAuth stream\n• <code>%smodels</code> — Live Codex/AGY models\n• <code>%sdecide</code> — Calibrated decision\n• <code>%sembed</code> — Gemini Embeddings",
-			rich.Icons.Terminal.HTML(), p, p, p, p, p, p, p, p,
+			"%s <b>Userbot Commands</b>\n• <code>%sstart</code> — Pool summary\n• <code>%shelp</code> — This guide\n• <code>%sstatus</code> — All accounts health\n• <code>%sprefix</code> — Show/set account prefixes\n• <code>%schats</code> — Tracked groups\n• <code>%sai</code> — Codex/AGY OAuth stream\n• <code>%smodels</code> — Live Codex/AGY models\n• <code>%sdecide</code> — Calibrated decision\n• <code>%sembed</code> — Gemini Embeddings",
+			rich.Icons.Terminal.HTML(), html.EscapeString(p), html.EscapeString(p), html.EscapeString(p), html.EscapeString(p), html.EscapeString(p), html.EscapeString(p), html.EscapeString(p), html.EscapeString(p), html.EscapeString(p),
 		))
 
 	return r.replyOrEditRich(ctx, env, rm)
@@ -172,15 +178,43 @@ func (r *Router) cmdStatus(ctx context.Context, env *supervisor.Envelope) error 
 		if s.Status != supervisor.StatusOnline {
 			icon = rich.Icons.Warning
 		}
-		line := fmt.Sprintf(" %s — %s (dc%d, events=%d)", s.ID, s.Status, s.DC, s.EventsCount)
-		items = append(items, rich.Concat(rich.Emoji(icon), rich.Plain(line)))
-		fb.WriteString(fmt.Sprintf("\n• <code>%s</code>: <b>%s</b> (dc%d, events=%d)", s.ID, s.Status, s.DC, s.EventsCount))
+		mentionRich, mentionHTML := formatAccountMention(s)
+		suffix := ""
+		if s.ID == "primary" {
+			suffix = "(primary)"
+		}
+		pref := s.CommandPrefix
+		if pref == "" {
+			pref = "."
+		}
+		tail := fmt.Sprintf("%s — %s (dc%d, prefix=%s, events=%d)", suffix, s.Status, s.DC, pref, s.EventsCount)
+		items = append(items, rich.Concat(rich.Emoji(icon), rich.Plain(" "), mentionRich, rich.Plain(tail)))
+		fb.WriteString(fmt.Sprintf("\n• %s%s — <b>%s</b> (dc%d, prefix=<code>%s</code>, events=%d)",
+			mentionHTML, suffix, s.Status, s.DC, html.EscapeString(pref), s.EventsCount))
 	}
+	const prefixCmd = ".prefix [account_id] <new_prefix>"
+	fb.WriteString("\n\n<blockquote><code>" + html.EscapeString(prefixCmd) + "</code></blockquote>")
 	rm := rich.NewMessage().
 		Title(rich.Emoji(rich.Icons.Shield), rich.Plain(" Multi-Account Pool Status")).
 		List(items...).
+		Blockquote(false, rich.Plain("Prefix"), rich.Code(rich.Plain(prefixCmd))).
 		FallbackHTML(fb.String())
 	return r.replyOrEditRich(ctx, env, rm)
+}
+
+func formatAccountMention(s supervisor.AccountSnapshot) (tl.Dynamic, string) {
+	label := strings.TrimSpace(s.DisplayName)
+	if label == "" && s.Username != "" {
+		label = "@" + strings.TrimPrefix(strings.TrimSpace(s.Username), "@")
+	}
+	if label == "" {
+		label = s.ID
+	}
+	if s.SelfID != 0 {
+		href := fmt.Sprintf("tg://openmessage?user_id=%d", s.SelfID)
+		return rich.URL(rich.Plain(label), href), fmt.Sprintf(`<a href="%s">%s</a>`, href, html.EscapeString(label))
+	}
+	return rich.Plain(label), "<code>" + html.EscapeString(label) + "</code>"
 }
 
 func (r *Router) cmdChats(ctx context.Context, env *supervisor.Envelope) error {
@@ -286,15 +320,111 @@ func (r *Router) replyOrEditRich(ctx context.Context, env *supervisor.Envelope, 
 	return env.Client.SendRichMessage(ctx, env.ChatID, rm)
 }
 
+func (r *Router) cmdPrefix(ctx context.Context, env *supervisor.Envelope, args string) error {
+	fields := strings.Fields(strings.TrimSpace(args))
+	if len(fields) == 0 {
+		snaps := r.pool.Snapshots()
+		items := make([]tl.Dynamic, 0, len(snaps))
+		var fb strings.Builder
+		fb.WriteString(rich.Icons.Terminal.HTML() + " <b>Account Prefixes</b>\n")
+		for _, s := range snaps {
+			mentionRich, mentionHTML := formatAccountMention(s)
+			suffix := ""
+			if s.ID == "primary" {
+				suffix = "(primary)"
+			}
+			ex := formatCommandLead(s.CommandPrefix) + "status"
+			items = append(items, rich.Concat(
+				mentionRich,
+				rich.Plain(suffix+" ("+s.ID+"): "),
+				rich.Code(rich.Plain(s.CommandPrefix)),
+				rich.Plain(" → "),
+				rich.Code(rich.Plain(ex)),
+			))
+			fb.WriteString(fmt.Sprintf("\n• %s%s (<code>%s</code>): <code>%s</code> → <code>%s</code>",
+				mentionHTML, suffix, html.EscapeString(s.ID), html.EscapeString(s.CommandPrefix), html.EscapeString(ex)))
+		}
+		fb.WriteString("\n\nUsage: <code>.prefix [account_id] &lt;new_prefix&gt;</code>")
+		rm := rich.NewMessage().
+			Title(rich.Emoji(rich.Icons.Terminal), rich.Plain(" Account Prefixes")).
+			List(items...).
+			Paragraph(rich.Plain("Usage: "), rich.Code(rich.Plain(".prefix [account_id] <new_prefix>"))).
+			FallbackHTML(fb.String())
+		return r.replyOrEditRich(ctx, env, rm)
+	}
+
+	targetID := env.AccountID
+	newPrefix := fields[0]
+	if len(fields) >= 2 {
+		targetID = fields[0]
+		newPrefix = fields[1]
+	}
+	if len(newPrefix) == 0 || len(newPrefix) > 16 || strings.ContainsAny(newPrefix, " \t\r\n\"'") {
+		return env.Client.SendHTML(ctx, env.ChatID, rich.Icons.Warning.HTML()+" Invalid prefix (1..16 chars, no whitespace or quotes).")
+	}
+	if err := r.pool.SetCommandPrefix(targetID, newPrefix); err != nil {
+		return env.Client.SendHTML(ctx, env.ChatID, fmt.Sprintf("%s %s", rich.Icons.Warning.HTML(), html.EscapeString(err.Error())))
+	}
+	persistNote := "saved to accounts.yaml"
+	if r.cfg.AccountsPath != "" {
+		if err := config.UpdateAccountPrefix(r.cfg.AccountsPath, targetID, newPrefix); err != nil {
+			r.log.Warn("persist command_prefix failed", "account_id", targetID, "err", err)
+			persistNote = "updated in memory (disk save failed: " + err.Error() + ")"
+		}
+	}
+	ex := formatCommandLead(newPrefix) + "status"
+	rm := rich.NewMessage().
+		Title(rich.Emoji(rich.Icons.Check), rich.Plain(" Prefix Updated")).
+		Paragraph(
+			rich.Plain("Account "), rich.Code(rich.Plain(targetID)),
+			rich.Plain(" → prefix "), rich.Code(rich.Plain(newPrefix)),
+			rich.Plain(" (example: "), rich.Code(rich.Plain(ex)),
+			rich.Plain(") · "+persistNote),
+		).
+		FallbackHTML(fmt.Sprintf("%s Account <code>%s</code> prefix → <code>%s</code> (example: <code>%s</code>, %s)",
+			rich.Icons.Check.HTML(), html.EscapeString(targetID), html.EscapeString(newPrefix), html.EscapeString(ex), html.EscapeString(persistNote)))
+	return r.replyOrEditRich(ctx, env, rm)
+}
+
+func formatCommandLead(prefix string) string {
+	if prefix == "" || prefix == "." {
+		return "."
+	}
+	return "." + prefix + " "
+}
+
 func parseUserbotCommand(text, prefix string) (string, string) {
 	text = strings.TrimSpace(text)
+	if text == "" || prefix == "" {
+		return "", ""
+	}
 	var trimmed string
 	switch {
-	case prefix != "" && strings.HasPrefix(text, prefix):
-		trimmed = strings.TrimPrefix(text, prefix)
-	case strings.HasPrefix(text, "/"):
-		trimmed = strings.TrimPrefix(text, "/")
+	// Targeted dot-prefix syntax: ".<prefix> <cmd> [args]" (e.g. ".a2 status", ".! status")
+	case prefix != "." && len(text) > 1+len(prefix) && text[0] == '.' && strings.EqualFold(text[1:1+len(prefix)], prefix):
+		rest := text[1+len(prefix):]
+		if rest == "" {
+			return "", ""
+		}
+		if rest[0] == ' ' || rest[0] == '\t' {
+			trimmed = strings.TrimSpace(rest)
+		} else if isSymbolPrefix(prefix) {
+			trimmed = strings.TrimSpace(rest)
+		} else {
+			return "", ""
+		}
+	// Primary dot prefix: ".status" or ". status", plus "/cmd"
+	case prefix == "." && strings.HasPrefix(text, "."):
+		trimmed = strings.TrimSpace(strings.TrimPrefix(text, "."))
+	case prefix == "." && strings.HasPrefix(text, "/"):
+		trimmed = strings.TrimSpace(strings.TrimPrefix(text, "/"))
+	// Direct non-alphanumeric symbol prefix: "!status" or "! status"
+	case prefix != "." && isSymbolPrefix(prefix) && strings.HasPrefix(text, prefix):
+		trimmed = strings.TrimSpace(strings.TrimPrefix(text, prefix))
 	default:
+		return "", ""
+	}
+	if trimmed == "" {
 		return "", ""
 	}
 	parts := strings.SplitN(trimmed, " ", 2)
@@ -304,6 +434,18 @@ func parseUserbotCommand(text, prefix string) (string, string) {
 		args = strings.TrimSpace(parts[1])
 	}
 	return cmd, args
+}
+
+func isSymbolPrefix(prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	for _, r := range prefix {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func asInt64(v any) (int64, bool) {

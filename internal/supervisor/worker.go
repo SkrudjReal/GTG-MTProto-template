@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/config"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/observability"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/rich"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/vault"
+	"github.com/i-execute/GTG-MTProto-template/internal/config"
+	"github.com/i-execute/GTG-MTProto-template/internal/observability"
+	"github.com/i-execute/GTG-MTProto-template/internal/rich"
+	"github.com/i-execute/GTG-MTProto-template/internal/vault"
 	"github.com/i-execute/GTG/client"
 	"github.com/i-execute/GTG/entities"
 	"github.com/i-execute/GTG/session"
@@ -34,20 +34,27 @@ type chatInfo struct {
 	AccessHash int64
 }
 
+// ChatSyncFunc receives existing groups/channels discovered during initial
+// dialogs warmup so storage layers can persist active chats immediately.
+type ChatSyncFunc func(ctx context.Context, accountID string, chatID, accessHash int64, kind, title, username string)
+
 // AccountWorker runs one isolated MTProto userbot inside the shared process.
 type AccountWorker struct {
-	cfg      config.AccountConfig
-	owners   map[int64]struct{}
-	log      *slog.Logger
-	metrics  *observability.Metrics
-	sink     chan<- *Envelope
-	entities *entities.Cache
+	cfg        config.AccountConfig
+	owners     map[int64]struct{}
+	log        *slog.Logger
+	metrics    *observability.Metrics
+	sink       chan<- *Envelope
+	entities   *entities.Cache
+	onChatSync ChatSyncFunc
 
-	mu        sync.RWMutex
-	managed   *client.Managed
-	selfID    int64
-	username  string
-	status    AccountStatus
+	mu          sync.RWMutex
+	managed     *client.Managed
+	selfID      int64
+	username    string
+	displayName string
+	prefix      string
+	status      AccountStatus
 	lastErr   string
 	startedAt time.Time
 	updatedAt time.Time
@@ -68,6 +75,7 @@ func NewAccountWorker(cfg config.AccountConfig, log *slog.Logger, metrics *obser
 		metrics:   metrics,
 		sink:      sink,
 		entities:  entities.New(),
+		prefix:    cfg.CommandPrefix,
 		status:    StatusStarting,
 		startedAt: now,
 		updatedAt: now,
@@ -75,8 +83,23 @@ func NewAccountWorker(cfg config.AccountConfig, log *slog.Logger, metrics *obser
 	}
 }
 
-func (w *AccountWorker) AccountID() string     { return w.cfg.ID }
-func (w *AccountWorker) CommandPrefix() string { return w.cfg.CommandPrefix }
+func (w *AccountWorker) AccountID() string { return w.cfg.ID }
+
+func (w *AccountWorker) CommandPrefix() string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.prefix
+}
+
+func (w *AccountWorker) SetCommandPrefix(prefix string) {
+	w.mu.Lock()
+	w.prefix = prefix
+	w.mu.Unlock()
+}
+
+func (w *AccountWorker) SetChatSyncHook(fn ChatSyncFunc) {
+	w.onChatSync = fn
+}
 
 func (w *AccountWorker) SelfID() int64 {
 	w.mu.RLock()
@@ -96,10 +119,12 @@ func (w *AccountWorker) Snapshot() AccountSnapshot {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return AccountSnapshot{
-		ID:          w.cfg.ID,
-		SelfID:      w.selfID,
-		Username:    w.username,
-		DC:          w.cfg.DC,
+		ID:            w.cfg.ID,
+		SelfID:        w.selfID,
+		Username:      w.username,
+		DisplayName:   w.displayName,
+		CommandPrefix: w.prefix,
+		DC:            w.cfg.DC,
 		Status:      w.status,
 		LastError:   w.lastErr,
 		StartedAt:   w.startedAt,
@@ -207,7 +232,7 @@ func (w *AccountWorker) runOnce(ctx context.Context) error {
 		cliCfg.Proxy = &client.ProxyConfig{Address: w.cfg.ProxyAddr, Secret: sec}
 	}
 
-	resolver := client.DCMapResolver(nil, client.Intermediate, false)
+	resolver := client.DCMapResolver(config.ProductionDCs(), client.Intermediate, false)
 	managed, err := client.DialManaged(cliCfg, resolver, client.RetryPolicy{
 		MaxAttempts:  5,
 		Backoff:      300 * time.Millisecond,
@@ -229,6 +254,9 @@ func (w *AccountWorker) runOnce(ctx context.Context) error {
 
 	if err := w.loadSelf(ctx, managed); err != nil {
 		return err
+	}
+	if err := w.initUpdatesAndPeers(ctx, managed); err != nil {
+		w.log.Warn("initial updates/dialogs warmup failed", "err", err)
 	}
 	w.setState(StatusOnline, nil)
 	w.log.Info("userbot account online", "self_id", w.SelfID(), "dc", cliCfg.DC)
@@ -290,7 +318,23 @@ func (w *AccountWorker) loadClientConfig() (client.Config, error) {
 	}
 	defer acc.Destroy()
 
-	return client.ConfigFromAccount(acc, w.cfg.APIID, []byte(w.cfg.APIHash))
+	cliCfg, err := client.ConfigFromAccount(acc, w.cfg.APIID, []byte(w.cfg.APIHash))
+	if err != nil {
+		return client.Config{}, err
+	}
+	if w.cfg.DeviceModel != "" {
+		cliCfg.DeviceModel = w.cfg.DeviceModel
+	}
+	if w.cfg.SystemVersion != "" {
+		cliCfg.SystemVersion = w.cfg.SystemVersion
+	}
+	if w.cfg.AppVersion != "" {
+		cliCfg.AppVersion = w.cfg.AppVersion
+	}
+	if w.cfg.Language != "" {
+		cliCfg.Language = w.cfg.Language
+	}
+	return cliCfg, nil
 }
 
 func (w *AccountWorker) saveVaultSalt(m *client.Managed) error {
@@ -338,6 +382,7 @@ func (w *AccountWorker) loadSelf(ctx context.Context, m *client.Managed) error {
 	if err != nil {
 		return err
 	}
+	_ = w.entities.Ingest(val)
 	items, _ := val.Fields["items"].([]any)
 	for _, raw := range items {
 		u, ok := raw.(tl.Dynamic)
@@ -346,15 +391,107 @@ func (w *AccountWorker) loadSelf(ctx context.Context, m *client.Managed) error {
 		}
 		id, _ := asInt64(u.Fields["id"])
 		username, _ := u.Fields["username"].(string)
+		firstName, _ := u.Fields["first_name"].(string)
+		lastName, _ := u.Fields["last_name"].(string)
+		displayName := strings.TrimSpace(firstName + " " + lastName)
 		if id != 0 {
 			w.mu.Lock()
 			w.selfID = id
 			w.username = username
+			w.displayName = displayName
 			w.mu.Unlock()
 			return nil
 		}
 	}
 	return errors.New("users.getUsers returned no self user")
+}
+
+// initUpdatesAndPeers calls updates.getState (required by Telegram MTProto
+// before pushing real-time updates on a connection) and warms entities.Cache
+// from recent dialogs so PeerByID succeeds on existing chats/DMs immediately.
+func (w *AccountWorker) initUpdatesAndPeers(ctx context.Context, m *client.Managed) error {
+	if _, err := m.Call(ctx, tl.Dynamic{Name: "updates.getState", Fields: map[string]any{}}); err != nil {
+		return fmt.Errorf("updates.getState: %w", err)
+	}
+	dialogs, err := m.Call(ctx, tl.Dynamic{
+		Name: "messages.getDialogs",
+		Fields: map[string]any{
+			"flags":       int32(0),
+			"offset_date": int32(0),
+			"offset_id":   int32(0),
+			"offset_peer": tl.Dynamic{Name: "inputPeerEmpty", Fields: map[string]any{}},
+			"limit":       int32(100),
+			"hash":        int64(0),
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("messages.getDialogs: %w", err)
+	}
+	_ = w.entities.Ingest(dialogs)
+	w.ingestChatsFromDynamic(ctx, dialogs)
+	return nil
+}
+
+func (w *AccountWorker) resolvePeer(chatID int64) (tl.Dynamic, bool) {
+	if chatID != 0 && chatID == w.SelfID() {
+		return tl.Dynamic{Name: "inputPeerSelf", Fields: map[string]any{}}, true
+	}
+	return w.entities.PeerByID(chatID)
+}
+
+func (w *AccountWorker) resolveInputUser(userID int64) (tl.Dynamic, bool) {
+	if userID == 0 {
+		return tl.Dynamic{}, false
+	}
+	if userID == w.SelfID() {
+		return tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}, true
+	}
+	ent, ok := w.entities.GetID(userID)
+	if !ok || ent.Kind != entities.User || ent.AccessHash == 0 {
+		return tl.Dynamic{}, false
+	}
+	return tl.Dynamic{
+		Name: "inputUser",
+		Fields: map[string]any{
+			"user_id":     ent.ID,
+			"access_hash": ent.AccessHash,
+		},
+	}, true
+}
+
+// upgradeMentionEntities converts read-only messageEntityMentionName entities
+// produced by HTML parsing (<a href="tg://user?id=...">) into MTProto's
+// sendable inputMessageEntityMentionName#208e68c9 with InputUser.
+func (w *AccountWorker) upgradeMentionEntities(ents []any) []any {
+	if len(ents) == 0 {
+		return ents
+	}
+	out := make([]any, len(ents))
+	for i, raw := range ents {
+		ent, ok := raw.(tl.Dynamic)
+		if !ok || ent.Name != "messageEntityMentionName" {
+			out[i] = raw
+			continue
+		}
+		uid, ok := asInt64(ent.Fields["user_id"])
+		if !ok {
+			out[i] = raw
+			continue
+		}
+		if iu, ok := w.resolveInputUser(uid); ok {
+			out[i] = tl.Dynamic{
+				Name: "inputMessageEntityMentionName",
+				Fields: map[string]any{
+					"offset":  ent.Fields["offset"],
+					"length":  ent.Fields["length"],
+					"user_id": iu,
+				},
+			}
+			continue
+		}
+		out[i] = raw
+	}
+	return out
 }
 
 // --- AccountClient methods ---
@@ -370,7 +507,7 @@ func (w *AccountWorker) Call(ctx context.Context, req tl.Dynamic) (tl.Dynamic, e
 }
 
 func (w *AccountWorker) SendRichMessage(ctx context.Context, chatID int64, rm *rich.Message) error {
-	peer, ok := w.entities.PeerByID(chatID)
+	peer, ok := w.resolvePeer(chatID)
 	if !ok {
 		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
 	}
@@ -383,6 +520,7 @@ func (w *AccountWorker) SendRichMessage(ctx context.Context, chatID int64, rm *r
 	}
 	_, err := w.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
 	if err != nil && strings.Contains(err.Error(), "RICH_MESSAGE_") {
+		w.log.Warn("send rich message rejected, falling back to HTML", "err", err)
 		if fb := rm.RawFallbackHTML(); fb != "" {
 			return w.SendHTML(ctx, chatID, fb)
 		}
@@ -391,7 +529,7 @@ func (w *AccountWorker) SendRichMessage(ctx context.Context, chatID int64, rm *r
 }
 
 func (w *AccountWorker) EditRichMessage(ctx context.Context, chatID int64, msgID int32, rm *rich.Message) error {
-	peer, ok := w.entities.PeerByID(chatID)
+	peer, ok := w.resolvePeer(chatID)
 	if !ok {
 		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
 	}
@@ -403,11 +541,17 @@ func (w *AccountWorker) EditRichMessage(ctx context.Context, chatID int64, msgID
 		"rich_message": rm.BuildTL(),
 	}
 	_, err := w.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
+	if err != nil && strings.Contains(err.Error(), "RICH_MESSAGE_") {
+		w.log.Warn("edit rich message rejected, falling back to HTML", "err", err)
+		if fb := rm.RawFallbackHTML(); fb != "" {
+			return w.EditHTML(ctx, chatID, msgID, fb)
+		}
+	}
 	return err
 }
 
-func (w *AccountWorker) SendHTML(ctx context.Context, chatID int64, htmlText string) error {
-	peer, ok := w.entities.PeerByID(chatID)
+func (w *AccountWorker) EditHTML(ctx context.Context, chatID int64, msgID int32, htmlText string) error {
+	peer, ok := w.resolvePeer(chatID)
 	if !ok {
 		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
 	}
@@ -415,6 +559,28 @@ func (w *AccountWorker) SendHTML(ctx context.Context, chatID int64, htmlText str
 	if err != nil {
 		return err
 	}
+	ents = w.upgradeMentionEntities(ents)
+	flags := int32(1 << 11)
+	fields := map[string]any{"peer": peer, "id": msgID, "message": text}
+	if len(ents) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = ents
+	}
+	fields["flags"] = flags
+	_, err = w.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
+	return err
+}
+
+func (w *AccountWorker) SendHTML(ctx context.Context, chatID int64, htmlText string) error {
+	peer, ok := w.resolvePeer(chatID)
+	if !ok {
+		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
+	}
+	text, ents, err := rich.ParseHTML(htmlText)
+	if err != nil {
+		return err
+	}
+	ents = w.upgradeMentionEntities(ents)
 	flags := int32(0)
 	fields := map[string]any{"peer": peer, "message": text, "random_id": randomInt64()}
 	if len(ents) > 0 {
@@ -429,7 +595,7 @@ func (w *AccountWorker) SendHTML(ctx context.Context, chatID int64, htmlText str
 // StreamRichDraft pushes a live Layer 236 RichMessage draft update via
 // messages.setTyping + inputSendMessageRichMessageDraftAction#a937c7be.
 func (w *AccountWorker) StreamRichDraft(ctx context.Context, chatID int64, topMsgID int32, draftID int64, canStop, keepOnStop bool, rm *rich.Message) error {
-	peer, ok := w.entities.PeerByID(chatID)
+	peer, ok := w.resolvePeer(chatID)
 	if !ok {
 		return fmt.Errorf("unknown peer %d on account %s", chatID, w.cfg.ID)
 	}
@@ -568,12 +734,71 @@ func (w *AccountWorker) ingestChatsFromObject(obj *tlpack.Object) {
 	w.mu.Unlock()
 }
 
+func (w *AccountWorker) ingestChatsFromDynamic(ctx context.Context, val tl.Dynamic) {
+	items, _ := val.Fields["chats"].([]any)
+	if len(items) == 0 {
+		return
+	}
+	type synced struct {
+		id   int64
+		info chatInfo
+	}
+	var discovered []synced
+	w.mu.Lock()
+	if len(w.chats) >= maxTrackedChats {
+		clear(w.chats)
+	}
+	for _, raw := range items {
+		c, ok := raw.(tl.Dynamic)
+		if !ok {
+			continue
+		}
+		if c.Name != "chat" && c.Name != "channel" {
+			continue
+		}
+		if left, _ := c.Fields["left"].(bool); left {
+			continue
+		}
+		if deactivated, _ := c.Fields["deactivated"].(bool); deactivated {
+			continue
+		}
+		id, ok := asInt64(c.Fields["id"])
+		if !ok || id == 0 {
+			continue
+		}
+		title, _ := c.Fields["title"].(string)
+		username, _ := c.Fields["username"].(string)
+		hash, _ := asInt64(c.Fields["access_hash"])
+		kind := "group"
+		if c.Name == "channel" {
+			if mega, _ := c.Fields["megagroup"].(bool); mega {
+				kind = "supergroup"
+			} else {
+				kind = "channel"
+			}
+		}
+		info := chatInfo{Kind: kind, Title: title, Username: username, AccessHash: hash}
+		w.chats[id] = info
+		if title != "" {
+			discovered = append(discovered, synced{id: id, info: info})
+		}
+	}
+	w.mu.Unlock()
+
+	if w.onChatSync != nil {
+		for _, d := range discovered {
+			w.onChatSync(ctx, w.cfg.ID, d.id, d.info.AccessHash, d.info.Kind, d.info.Title, d.info.Username)
+		}
+	}
+}
+
 func hasActionableUpdate(obj *tlpack.Object) bool {
 	if obj == nil || obj.Plan() == nil {
 		return false
 	}
 	switch obj.Plan().Name {
 	case "updateNewMessage", "updateNewChannelMessage",
+		"updateShortMessage", "updateShortChatMessage",
 		"updateChatParticipant", "updateChannelParticipant":
 		return true
 	case "updateShort":
@@ -614,6 +839,48 @@ func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
 		if sub, ok := val.Fields["update"].(tl.Dynamic); ok {
 			return w.extractEnvelopes(sub)
 		}
+	case "updateShortMessage":
+		outFlag, _ := val.Fields["out"].(bool)
+		chatID, _ := asInt64(val.Fields["user_id"])
+		userID := chatID
+		if outFlag {
+			userID = w.SelfID()
+		}
+		msgID, _ := asInt32(val.Fields["id"])
+		text, _ := val.Fields["message"].(string)
+		return []*Envelope{{
+			AccountID: w.cfg.ID,
+			SelfID:    w.SelfID(),
+			Kind:      KindMessage,
+			UserID:    userID,
+			ChatID:    chatID,
+			MessageID: msgID,
+			Outgoing:  outFlag,
+			Text:      text,
+			Raw:       val,
+			Client:    w,
+		}}
+	case "updateShortChatMessage":
+		outFlag, _ := val.Fields["out"].(bool)
+		chatID, _ := asInt64(val.Fields["chat_id"])
+		userID, _ := asInt64(val.Fields["from_id"])
+		if outFlag && userID == 0 {
+			userID = w.SelfID()
+		}
+		msgID, _ := asInt32(val.Fields["id"])
+		text, _ := val.Fields["message"].(string)
+		return []*Envelope{{
+			AccountID: w.cfg.ID,
+			SelfID:    w.SelfID(),
+			Kind:      KindMessage,
+			UserID:    userID,
+			ChatID:    chatID,
+			MessageID: msgID,
+			Outgoing:  outFlag,
+			Text:      text,
+			Raw:       val,
+			Client:    w,
+		}}
 	case "updateNewMessage", "updateNewChannelMessage":
 		msg, ok := val.Fields["message"].(tl.Dynamic)
 		if !ok {

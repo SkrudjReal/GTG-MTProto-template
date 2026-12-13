@@ -4,12 +4,12 @@
 
 **High-throughput multi-account Telegram MTProto 2.0 userbot pool on GTG (Layer 236) with per-account isolation and AI OAuth.**
 
-[![Issues](https://img.shields.io/github/issues/SkrudjReal/gtg-mtproto-template?style=for-the-badge&color=f0abfc&labelColor=19152e)](https://github.com/SkrudjReal/gtg-mtproto-template/issues)
-[![Pull requests](https://img.shields.io/github/issues-pr/SkrudjReal/gtg-mtproto-template?style=for-the-badge&label=Pull%20requests&color=a5b4fc&labelColor=19152e)](https://github.com/SkrudjReal/gtg-mtproto-template/pulls)
-[![Stars](https://img.shields.io/github/stars/SkrudjReal/gtg-mtproto-template?style=for-the-badge&color=c4b5fd&labelColor=19152e)](https://github.com/SkrudjReal/gtg-mtproto-template/stargazers)
-[![Forks](https://img.shields.io/github/forks/SkrudjReal/gtg-mtproto-template?style=for-the-badge&color=a5b4fc&labelColor=19152e)](https://github.com/SkrudjReal/gtg-mtproto-template/forks)
+[![Issues](https://img.shields.io/github/issues/i-execute/GTG-MTProto-template?style=for-the-badge&color=f0abfc&labelColor=19152e)](https://github.com/i-execute/GTG-MTProto-template/issues)
+[![Pull requests](https://img.shields.io/github/issues-pr/i-execute/GTG-MTProto-template?style=for-the-badge&label=Pull%20requests&color=a5b4fc&labelColor=19152e)](https://github.com/i-execute/GTG-MTProto-template/pulls)
+[![Stars](https://img.shields.io/github/stars/i-execute/GTG-MTProto-template?style=for-the-badge&color=c4b5fd&labelColor=19152e)](https://github.com/i-execute/GTG-MTProto-template/stargazers)
+[![Forks](https://img.shields.io/github/forks/i-execute/GTG-MTProto-template?style=for-the-badge&color=a5b4fc&labelColor=19152e)](https://github.com/i-execute/GTG-MTProto-template/forks)
 
-[Quick start](#quick-start) · [Architecture](#architecture) · [AI module](#ai-module) · [Commands](#built-in-commands) · [Report a bug](https://github.com/SkrudjReal/gtg-mtproto-template/issues/new)
+[Quick start](#quick-start) · [Architecture](#architecture) · [AI module](#ai-module) · [Commands](#built-in-commands) · [Report a bug](https://github.com/i-execute/GTG-MTProto-template/issues/new)
 
 <sub>Go · Multi-Account MTProto 2.0 · Layer 236 · PostgreSQL / MySQL / MongoDB · Redis · Kafka</sub>
 
@@ -17,14 +17,14 @@
 
 ---
 
-Production-ready **multi-account MTProto 2.0 userbot** template built on [i-execute/GTG](https://github.com/i-execute/GTG). Runs **N userbots concurrently inside a single Go process** with strict per-account fault quarantine, exclusive vault locks, Layer 236 RichMessage streaming, and isolated AI OAuth homes.
+Production-ready **multi-account MTProto 2.0 userbot** template built on [i-execute/GTG](https://github.com/i-execute/GTG). Runs **N userbots concurrently inside a single Go process** with strict per-account fault quarantine, exclusive vault locks, `.env` auto-loading with `${VAR}` expansion in `accounts.yaml`, randomized iPhone device fingerprints, Layer 236 RichMessage streaming, and isolated AI OAuth homes.
 
 ## Architecture
 
 | | Package | Purpose |
 | :--- | :--- | :--- |
-| ✦ Supervisor | `internal/supervisor`, `internal/vault` | Per-account `client.Managed`, `entities.Cache`, MTProxy, exclusive lockfiles, automatic quarantine, fan-in/fan-out |
-| ✧ Rich UI | `internal/rich` | Layer 236 `InputRichMessage`, `pageBlockThinking`, `pageBlockTable`, `textDate`, `textTonAddress`, zero-regex `<tg-emoji>` |
+| ✦ Supervisor | `internal/supervisor`, `internal/vault` | Per-account `client.Managed`, KeepAlive, `entities.Cache`, MTProxy, exclusive `.proc.lock`, automatic quarantine, fan-in/fan-out |
+| ✧ Rich UI | `internal/rich` | Layer 236 `InputRichMessage`, `pageBlockThinking`, `pageBlockTable`, native `Checklist`, `textDate`, `textTonAddress`, zero-regex `<tg-emoji>` |
 | ◇ Middleware | `internal/middleware` | Per-`(account_id, user_id)` throttling (Memory / Redis), 4096-stripe per-`(account_id, chat_id)` serializer, owner bypass |
 | ◇ AI Module | `internal/ai`, `internal/modules` | Per-`(account_id, chat_id)` isolated Codex & AGY OAuth `HOME`, Luna/Jev/Gemini/Laya decisions, Gemini Embeddings |
 | ◇ Ops Mini App | `internal/webapp` | Live multi-account health dashboard, HMAC-SHA256 `initData` auth, `/healthz`, `/readyz`, `/metrics` |
@@ -32,7 +32,7 @@ Production-ready **multi-account MTProto 2.0 userbot** template built on [i-exec
 
 ## Fault isolation
 
-- **Exclusive vault lock (`internal/vault/lock.go`)**: prevents duplicate processes from opening the same `auth_key`.
+- **Exclusive vault lock (`internal/vault/lock.go`)**: `.proc.lock` prevents duplicate processes from opening the same `auth_key` without colliding with GTG's transient vault write lock.
 - **Automatic quarantine**: `AUTH_KEY_DUPLICATED`, `AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`, and `USER_DEACTIVATED` stop only the affected `AccountWorker` while sibling accounts stay online.
 - **Zero-Dynamic fast-filter**: non-actionable MTProto updates (typing, presence, read receipts) are discarded on `tlpack.Object` without map allocations.
 
@@ -47,7 +47,8 @@ Production-ready **multi-account MTProto 2.0 userbot** template built on [i-exec
 
 - `.start` / `/start` — multi-account pool summary, RichMessage & Ops Mini App URL
 - `.help` / `/help` — command reference with Premium Emoji
-- `.status` — live health table of every userbot in the process
+- `.status` — live health table of every userbot in the pool with clickable mentions and active prefixes
+- `.prefix [account_id] <new_prefix>` — update and persist an account's command prefix at runtime (supports `.<prefix> <command>` targeted routing across accounts)
 - `.chats` — active groups tracked automatically per `(account_id, chat_id)` in DB
 - `.ai [codex|agy] <prompt>` — isolated OAuth agent streamed via Layer 236 RichMessage drafts
 - `.models [codex|agy|all] [refresh]` — discover live Codex & AGY CLI models
@@ -57,13 +58,17 @@ Production-ready **multi-account MTProto 2.0 userbot** template built on [i-exec
 ## Quick start
 
 ```bash
-git clone https://github.com/SkrudjReal/gtg-mtproto-template.git
-cd gtg-mtproto-template
+git clone https://github.com/i-execute/GTG-MTProto-template.git
+cd GTG-MTProto-template
 cp .env.example .env
 cp accounts.example.yaml accounts.yaml
 
-# Import a Telethon StringSession into an encrypted GTG vault
-go run ./cmd/login -account primary -vault ./data/primary.bin -vault-key "secret" -stringsession-file ./session.txt
+# Option A: Interactive phone + 2FA SRP login into an encrypted GTG vault
+go run ./cmd/login -mode send-code -account primary
+go run ./cmd/login -mode sign-in -account primary -code 12345
+
+# Option B: Import an existing Telethon/Pyrogram StringSession
+go run ./cmd/login -mode import -account primary -stringsession-file ./session.txt
 
 go test -race ./...
 go run ./cmd/userbot

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/domain"
+	"github.com/i-execute/GTG-MTProto-template/internal/domain"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

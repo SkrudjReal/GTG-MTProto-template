@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/cache"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/supervisor"
+	"github.com/i-execute/GTG-MTProto-template/internal/cache"
+	"github.com/i-execute/GTG-MTProto-template/internal/middleware"
+	"github.com/i-execute/GTG-MTProto-template/internal/supervisor"
 )
 
 func BenchmarkUserbotHotPathThrottleAndStripedLock(b *testing.B) {

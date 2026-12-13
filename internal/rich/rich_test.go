@@ -3,7 +3,7 @@ package rich_test
 import (
 	"testing"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/rich"
+	"github.com/i-execute/GTG-MTProto-template/internal/rich"
 	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )

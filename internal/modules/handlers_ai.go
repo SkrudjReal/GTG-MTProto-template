@@ -3,12 +3,13 @@ package modules
 import (
 	"context"
 	"fmt"
+	"html"
 	"strings"
 	"time"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/ai"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/rich"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/supervisor"
+	"github.com/i-execute/GTG-MTProto-template/internal/ai"
+	"github.com/i-execute/GTG-MTProto-template/internal/rich"
+	"github.com/i-execute/GTG-MTProto-template/internal/supervisor"
 )
 
 // cmdAI runs Codex OAuth or AGY OAuth inside an isolated per-(account_id, chat_id)
@@ -195,6 +196,12 @@ func (r *Router) cmdModels(ctx context.Context, env *supervisor.Envelope, args s
 			{Text: rich.Code(rich.Plain(m.ID))},
 		})
 	}
+	var fb strings.Builder
+	fb.WriteString(fmt.Sprintf("%s <b>Live CLI Models (%d)</b>\nDefaults: Codex=<code>%s</code> · AGY=<code>%s</code>",
+		rich.Icons.Sparkle.HTML(), len(models), html.EscapeString(r.aiRunner.DefaultCodexModel()), html.EscapeString(r.aiRunner.DefaultAGYModel())))
+	for _, m := range models[:limit] {
+		fb.WriteString(fmt.Sprintf("\n• <b>%s</b>: <code>%s</code>", html.EscapeString(m.Provider), html.EscapeString(m.ID)))
+	}
 	rm := rich.NewMessage().
 		Title(rich.Emoji(rich.Icons.Sparkle), rich.Plain(" Live CLI Models")).
 		Paragraph(
@@ -202,7 +209,6 @@ func (r *Router) cmdModels(ctx context.Context, env *supervisor.Envelope, args s
 			rich.Plain(" · AGY="), rich.Code(rich.Plain(r.aiRunner.DefaultAGYModel())),
 		).
 		Table(fmt.Sprintf("Discovered (%d)", len(models)), true, true, true, rows).
-		FallbackHTML(fmt.Sprintf("%s Discovered <b>%d</b> models (Codex=<code>%s</code>, AGY=<code>%s</code>)",
-			rich.Icons.Sparkle.HTML(), len(models), r.aiRunner.DefaultCodexModel(), r.aiRunner.DefaultAGYModel()))
+		FallbackHTML(fb.String())
 	return r.replyOrEditRich(ctx, env, rm)
 }

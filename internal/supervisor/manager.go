@@ -2,12 +2,13 @@ package supervisor
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
 
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/config"
-	"github.com/SkrudjReal/gtg-mtproto-template/internal/observability"
+	"github.com/i-execute/GTG-MTProto-template/internal/config"
+	"github.com/i-execute/GTG-MTProto-template/internal/observability"
 )
 
 // Runner represents one isolated account lifecycle managed by Manager.
@@ -28,6 +29,7 @@ type Manager struct {
 	handler     EnvelopeHandler
 	queue       chan *Envelope
 	workerCount int
+	onChatSync  ChatSyncFunc
 
 	mu      sync.RWMutex
 	runners map[string]Runner
@@ -50,11 +52,36 @@ func NewManager(queueSize, workerCount int, log *slog.Logger, metrics *observabi
 	}
 }
 
+// SetChatSyncHook registers a callback invoked when accounts discover active
+// groups/channels during startup dialog warmup.
+func (m *Manager) SetChatSyncHook(fn ChatSyncFunc) {
+	m.onChatSync = fn
+}
+
 // RegisterAccount creates and registers a real MTProto AccountWorker.
 func (m *Manager) RegisterAccount(cfg config.AccountConfig) *AccountWorker {
 	w := NewAccountWorker(cfg, m.log, m.metrics, m.queue)
+	if m.onChatSync != nil {
+		w.SetChatSyncHook(m.onChatSync)
+	}
 	m.RegisterRunner(w)
 	return w
+}
+
+// SetCommandPrefix updates the live command prefix of an account in the pool.
+func (m *Manager) SetCommandPrefix(accountID, prefix string) error {
+	m.mu.RLock()
+	r, ok := m.runners[accountID]
+	m.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("account %q not found in pool", accountID)
+	}
+	aw, ok := r.(*AccountWorker)
+	if !ok {
+		return fmt.Errorf("account %q does not support runtime prefix updates", accountID)
+	}
+	aw.SetCommandPrefix(prefix)
+	return nil
 }
 
 // RegisterRunner allows injecting custom/mock runners in unit tests.
