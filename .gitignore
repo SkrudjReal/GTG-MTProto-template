@@ -71,6 +71,10 @@ __MACOSX/
 .idea/**/dataSources.ids
 .idea/**/dataSources.local.xml
 .idea/**/sqlDataSources.xml
+.idea/**/aws.xml
+.idea/**/mongoSettings.xml
+.idea/**/dbnavigator.xml
+.idea/kubernetes/configs/kubeconfig_*
 .idea/**/httpRequests
 http-client.private.env.json
 *.iws
@@ -118,3 +122,28 @@ tmp/
 *.prof
 *.pprof
 graphify-out/
+
+# Local settings, credentials and private Telegram state
+/config.local.*
+/secrets/
+/secrets.json
+/credentials.json
+/sessions/
+*.session-wal
+*.session-shm
+*.session.bak
+/browser-profiles/
+/profiles/browser/
+/conversations/
+/exports/
+/private-media/
+
+# Local tools and untracked builds
+/.cache/
+/.local/
+/.venv/
+node_modules/
+/vendor/
+/userbot
+/login
+/emoji-pick
