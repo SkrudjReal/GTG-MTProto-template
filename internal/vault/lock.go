@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 var ErrVaultLocked = errors.New("vault: session is already locked by another process (AUTH_KEY_DUPLICATED guard)")
@@ -16,6 +17,8 @@ var ErrVaultLocked = errors.New("vault: session is already locked by another pro
 type FileLock struct {
 	path string
 	file *os.File
+	once sync.Once
+	err  error
 }
 
 func Acquire(vaultPath string) (*FileLock, error) {
@@ -36,16 +39,14 @@ func Acquire(vaultPath string) (*FileLock, error) {
 }
 
 func (l *FileLock) Release() error {
-	if l == nil {
+	if l == nil || l.file == nil {
 		return nil
 	}
-	if l.file != nil {
+	l.once.Do(func() {
 		_ = l.file.Close()
-		l.file = nil
-	}
-	err := os.Remove(l.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+		if err := os.Remove(l.path); !errors.Is(err, os.ErrNotExist) {
+			l.err = err
+		}
+	})
+	return l.err
 }

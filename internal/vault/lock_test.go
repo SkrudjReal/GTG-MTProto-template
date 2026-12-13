@@ -49,3 +49,26 @@ func TestAcquireDoesNotCollideWithGTGStoreLock(t *testing.T) {
 	}
 	loaded.Destroy()
 }
+
+func TestRepeatedReleaseDoesNotUnlockNewOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session")
+	old, err := Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Release(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Release()
+	if err := old.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if extra, err := Acquire(path); err == nil {
+		extra.Release()
+		t.Fatal("previous owner removed the current lock")
+	}
+}
