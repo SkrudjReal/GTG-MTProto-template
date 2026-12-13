@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/go-sql-driver/mysql v1.9.3
-	github.com/i-execute/GTG v0.2.1-0.20261211131809-caeafbd08fd7
+	github.com/i-execute/GTG v0.0.1
 	github.com/jackc/pgx/v5 v5.7.6
 	github.com/prometheus/client_golang v1.23.2
 	github.com/redis/go-redis/v9 v9.14.0
