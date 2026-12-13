@@ -406,7 +406,7 @@ func parseUserbotCommand(text, prefix string) (string, string) {
 		if rest == "" {
 			return "", ""
 		}
-		if rest[0] == ' ' || rest[0] == '\t' {
+		if strings.ContainsRune(" \t\r\n", rune(rest[0])) {
 			trimmed = strings.TrimSpace(rest)
 		} else if isSymbolPrefix(prefix) {
 			trimmed = strings.TrimSpace(rest)
@@ -427,13 +427,11 @@ func parseUserbotCommand(text, prefix string) (string, string) {
 	if trimmed == "" {
 		return "", ""
 	}
-	parts := strings.SplitN(trimmed, " ", 2)
-	cmd := strings.ToLower(strings.TrimSpace(parts[0]))
-	args := ""
-	if len(parts) == 2 {
-		args = strings.TrimSpace(parts[1])
+	head, args := trimmed, ""
+	if i := strings.IndexAny(head, " \t\r\n"); i >= 0 {
+		head, args = head[:i], head[i+1:]
 	}
-	return cmd, args
+	return strings.ToLower(strings.TrimSpace(head)), strings.TrimSpace(args)
 }
 
 func isSymbolPrefix(prefix string) bool {
