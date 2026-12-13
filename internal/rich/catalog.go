@@ -2,13 +2,15 @@ package rich
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	_ "embed"
 	"encoding/json"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 )
 
 //go:embed emoji_catalog.json.gz
@@ -131,6 +133,8 @@ func (c *EmojiCatalog) Search(query string, opts SearchOptions) []EmojiMatch {
 	}
 	baseTokens := tokenize(strings.ToLower(rawQuery))
 	expanded := expandSynonyms(baseTokens)
+	primary := prepareTokens(baseTokens)
+	secondary := prepareTokens(expanded)
 
 	packFilter := make(map[string]struct{}, len(opts.Packs))
 	for _, p := range opts.Packs {
@@ -140,7 +144,7 @@ func (c *EmojiCatalog) Search(query string, opts SearchOptions) []EmojiMatch {
 		}
 	}
 
-	scored := make([]EmojiMatch, 0, 32)
+	scored := make([]EmojiMatch, 0, min(limit, 32))
 	for i := range c.items {
 		it := &c.items[i]
 		if opts.WhiteOnly && !it.entry.White {
@@ -160,14 +164,14 @@ func (c *EmojiCatalog) Search(query string, opts SearchOptions) []EmojiMatch {
 
 		// Primary user tokens (high weight)
 		matchedPrimary := 0
-		for _, qt := range baseTokens {
+		for _, qt := range primary {
 			if tokenScore := matchToken(qt, it); tokenScore > 0 {
 				score += tokenScore * 3.0
 				matchedPrimary++
 			}
 		}
 		// Expanded RU/EN UI synonym tokens (secondary weight)
-		for _, st := range expanded {
+		for _, st := range secondary {
 			if tokenScore := matchToken(st, it); tokenScore > 0 {
 				score += tokenScore * 1.4
 			}
@@ -191,22 +195,31 @@ func (c *EmojiCatalog) Search(query string, opts SearchOptions) []EmojiMatch {
 			}
 		}
 
-		scored = append(scored, EmojiMatch{Entry: it.entry, Score: score})
+		match := EmojiMatch{Entry: it.entry, Score: score}
+		if limit == 1 && len(scored) > 0 {
+			if compareMatches(match, scored[0]) < 0 {
+				scored[0] = match
+			}
+			continue
+		}
+		scored = append(scored, match)
 	}
 
-	sort.Slice(scored, func(i, j int) bool {
-		if scored[i].Score != scored[j].Score {
-			return scored[i].Score > scored[j].Score
-		}
-		if scored[i].Entry.TextColor != scored[j].Entry.TextColor {
-			return scored[i].Entry.TextColor
-		}
-		return scored[i].Entry.ID < scored[j].Entry.ID
-	})
-	if len(scored) > limit {
-		scored = scored[:limit]
+	slices.SortFunc(scored, compareMatches)
+	return scored[:min(len(scored), limit)]
+}
+
+func compareMatches(a, b EmojiMatch) int {
+	if a.Score != b.Score {
+		return cmp.Compare(b.Score, a.Score)
 	}
-	return scored
+	if a.Entry.TextColor != b.Entry.TextColor {
+		if a.Entry.TextColor {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(a.Entry.ID, b.Entry.ID)
 }
 
 // Pick returns the single highest-scoring emoji for query.
@@ -249,11 +262,19 @@ func PickSemantic(query string, packs ...string) CustomEmoji {
 	return PickWhite(query)
 }
 
-func matchToken(qt string, it *indexedEntry) float64 {
-	if len([]rune(qt)) < 2 {
-		return 0
+type queryToken struct{ word, stem string }
+
+// Prepare each stem once per query instead of once per catalog entry.
+func prepareTokens(words []string) []queryToken {
+	out := make([]queryToken, len(words))
+	for i, w := range words {
+		out[i] = queryToken{w, stemWord(w)}
 	}
-	stem := stemWord(qt)
+	return out
+}
+
+func matchToken(q queryToken, it *indexedEntry) float64 {
+	qt, stem := q.word, q.stem
 	best := 0.0
 	for _, tok := range it.tokens {
 		if tok == qt {
@@ -299,17 +320,21 @@ func tokenize(s string) []string {
 }
 
 func stemWord(w string) string {
-	r := []rune(w)
+	n := utf8.RuneCountInString(w)
+	var trim int
 	switch {
-	case len(r) >= 8:
-		return string(r[:len(r)-3])
-	case len(r) >= 6:
-		return string(r[:len(r)-2])
-	case len(r) >= 5:
-		return string(r[:len(r)-1])
-	default:
-		return w
+	case n >= 8:
+		trim = 3
+	case n >= 6:
+		trim = 2
+	case n >= 5:
+		trim = 1
 	}
+	for range trim {
+		_, size := utf8.DecodeLastRuneInString(w)
+		w = w[:len(w)-size]
+	}
+	return w
 }
 
 // uiSynonyms bridges Russian & English Telegram bot UX concepts to the visual
