@@ -71,6 +71,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	)
 
 	mgr = supervisor.NewManager(cfg.EventQueueSize, cfg.WorkerCount, log, metrics, handler)
+	mgr.SetSchemaLoader(supervisor.NewSchemaLoader(cfg.SchemaMode, cfg.SchemaCacheDir, log))
 	mgr.SetChatSyncHook(func(sCtx context.Context, accountID string, chatID, accessHash int64, kind, title, username string) {
 		k := domain.ChatKind(kind)
 		if k == "" {

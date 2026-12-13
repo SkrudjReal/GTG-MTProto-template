@@ -20,6 +20,7 @@ import (
 	"github.com/i-execute/GTG-MTProto-template/internal/vault"
 	"github.com/i-execute/GTG/client"
 	"github.com/i-execute/GTG/entities"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/session"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/tlpack"
@@ -40,13 +41,14 @@ type ChatSyncFunc func(ctx context.Context, accountID string, chatID, accessHash
 
 // AccountWorker runs one isolated MTProto userbot inside the shared process.
 type AccountWorker struct {
-	cfg        config.AccountConfig
-	owners     map[int64]struct{}
-	log        *slog.Logger
-	metrics    *observability.Metrics
-	sink       chan<- *Envelope
-	entities   *entities.Cache
-	onChatSync ChatSyncFunc
+	cfg          config.AccountConfig
+	owners       map[int64]struct{}
+	log          *slog.Logger
+	metrics      *observability.Metrics
+	sink         chan<- *Envelope
+	entities     *entities.Cache
+	onChatSync   ChatSyncFunc
+	schemaLoader *schema.Loader
 
 	mu          sync.RWMutex
 	managed     *client.Managed
@@ -55,11 +57,11 @@ type AccountWorker struct {
 	displayName string
 	prefix      string
 	status      AccountStatus
-	lastErr   string
-	startedAt time.Time
-	updatedAt time.Time
-	chats     map[int64]chatInfo
-	events    atomic.Int64
+	lastErr     string
+	startedAt   time.Time
+	updatedAt   time.Time
+	chats       map[int64]chatInfo
+	events      atomic.Int64
 }
 
 func NewAccountWorker(cfg config.AccountConfig, log *slog.Logger, metrics *observability.Metrics, sink chan<- *Envelope) *AccountWorker {
@@ -84,6 +86,10 @@ func NewAccountWorker(cfg config.AccountConfig, log *slog.Logger, metrics *obser
 }
 
 func (w *AccountWorker) AccountID() string { return w.cfg.ID }
+
+func (w *AccountWorker) SetSchemaLoader(loader *schema.Loader) {
+	w.schemaLoader = loader
+}
 
 func (w *AccountWorker) CommandPrefix() string {
 	w.mu.RLock()
@@ -125,11 +131,11 @@ func (w *AccountWorker) Snapshot() AccountSnapshot {
 		DisplayName:   w.displayName,
 		CommandPrefix: w.prefix,
 		DC:            w.cfg.DC,
-		Status:      w.status,
-		LastError:   w.lastErr,
-		StartedAt:   w.startedAt,
-		UpdatedAt:   w.updatedAt,
-		EventsCount: w.events.Load(),
+		Status:        w.status,
+		LastError:     w.lastErr,
+		StartedAt:     w.startedAt,
+		UpdatedAt:     w.updatedAt,
+		EventsCount:   w.events.Load(),
 	}
 }
 
@@ -224,6 +230,7 @@ func (w *AccountWorker) runOnce(ctx context.Context) error {
 		return err
 	}
 	cliCfg.UpdateBuffer = 4096
+	cliCfg.SchemaLoader = w.schemaLoader
 	if w.cfg.ProxyAddr != "" && w.cfg.ProxySecret != "" {
 		sec, err := hex.DecodeString(w.cfg.ProxySecret)
 		if err != nil {

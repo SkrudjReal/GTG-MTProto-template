@@ -23,7 +23,7 @@ Production-ready **multi-account MTProto 2.0 userbot** template built on [i-exec
 
 | | Package | Purpose |
 | :--- | :--- | :--- |
-| ✦ Supervisor | `internal/supervisor`, `internal/vault` | Per-account `client.Managed`, KeepAlive, `entities.Cache`, MTProxy, exclusive `.proc.lock`, automatic quarantine, fan-in/fan-out |
+| ✦ Supervisor | `internal/supervisor`, `internal/vault` | Per-account `client.Managed`, shared dynamic `SchemaLoader` (`track`/`offline`/`pinned`), KeepAlive, `entities.Cache`, MTProxy, `.proc.lock`, quarantine, fan-in/fan-out |
 | ✧ Rich UI | `internal/rich`, `cmd/emoji-pick` | Minimalist white `tgiosicons` palette, embedded 1,748-emoji semantic catalog (`PickWhite`/`PickSemantic`), Layer 236 `InputRichMessage`, native `Checklist` |
 | ◇ Middleware | `internal/middleware` | Per-`(account_id, user_id)` throttling (Memory / Redis), 4096-stripe per-`(account_id, chat_id)` serializer, owner bypass |
 | ◇ AI Module | `internal/ai`, `internal/modules` | Per-`(account_id, chat_id)` isolated Codex & AGY OAuth `HOME`, Luna/Jev/Gemini/Laya decisions, Gemini Embeddings |

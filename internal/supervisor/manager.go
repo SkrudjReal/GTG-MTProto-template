@@ -9,6 +9,7 @@ import (
 
 	"github.com/i-execute/GTG-MTProto-template/internal/config"
 	"github.com/i-execute/GTG-MTProto-template/internal/observability"
+	"github.com/i-execute/GTG/schema"
 )
 
 // Runner represents one isolated account lifecycle managed by Manager.
@@ -24,12 +25,13 @@ type EnvelopeHandler func(ctx context.Context, env *Envelope) error
 // Manager orchestrates N isolated MTProto userbots inside a single Go process,
 // multiplexing their incoming events into a bounded fan-in worker pool.
 type Manager struct {
-	log         *slog.Logger
-	metrics     *observability.Metrics
-	handler     EnvelopeHandler
-	queue       chan *Envelope
-	workerCount int
-	onChatSync  ChatSyncFunc
+	log          *slog.Logger
+	metrics      *observability.Metrics
+	handler      EnvelopeHandler
+	queue        chan *Envelope
+	workerCount  int
+	onChatSync   ChatSyncFunc
+	schemaLoader *schema.Loader
 
 	mu      sync.RWMutex
 	runners map[string]Runner
@@ -58,11 +60,46 @@ func (m *Manager) SetChatSyncHook(fn ChatSyncFunc) {
 	m.onChatSync = fn
 }
 
+// SetSchemaLoader configures a shared GTG dynamic TL schema loader across all
+// userbot workers in the pool.
+func (m *Manager) SetSchemaLoader(loader *schema.Loader) {
+	m.schemaLoader = loader
+}
+
+// NewSchemaLoader creates a shared schema.Loader configured for track/offline/pinned mode.
+func NewSchemaLoader(modeStr, cacheDir string, log *slog.Logger) *schema.Loader {
+	mode, err := schema.ParseMode(modeStr)
+	if err != nil {
+		log.Warn("invalid TG_SCHEMA_MODE, falling back to track", "mode", modeStr, "err", err)
+		mode = schema.ModeTrack
+	}
+	var store *schema.DesktopStore
+	if mode != schema.ModePinned {
+		if cacheDir == "" {
+			cacheDir = "./data/schema"
+		}
+		store, err = schema.NewDesktop(schema.DesktopOptions{Dir: cacheDir})
+		if err != nil {
+			log.Warn("schema cache init failed, falling back to pinned builtin layer", "dir", cacheDir, "err", err)
+			mode = schema.ModePinned
+		}
+	}
+	loader, err := schema.NewLoader(schema.LoaderOptions{Mode: mode, Store: store})
+	if err != nil {
+		log.Warn("schema loader init failed, using builtin layer", "err", err)
+		return nil
+	}
+	return loader
+}
+
 // RegisterAccount creates and registers a real MTProto AccountWorker.
 func (m *Manager) RegisterAccount(cfg config.AccountConfig) *AccountWorker {
 	w := NewAccountWorker(cfg, m.log, m.metrics, m.queue)
 	if m.onChatSync != nil {
 		w.SetChatSyncHook(m.onChatSync)
+	}
+	if m.schemaLoader != nil {
+		w.SetSchemaLoader(m.schemaLoader)
 	}
 	m.RegisterRunner(w)
 	return w

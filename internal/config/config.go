@@ -46,8 +46,10 @@ type Config struct {
 	Env     string
 	LogJSON bool
 
-	AccountsPath string
-	Accounts     []AccountConfig
+	AccountsPath   string
+	Accounts       []AccountConfig
+	SchemaMode     string // track | offline | pinned
+	SchemaCacheDir string
 
 	// Default throttling applied per (account_id, user_id)
 	ThrottleWindow    time.Duration
@@ -115,6 +117,8 @@ func Load() (Config, error) {
 		Env:                envStr("APP_ENV", "dev"),
 		LogJSON:            envBool("LOG_JSON", false),
 		AccountsPath:       envStr("ACCOUNTS_FILE", "./accounts.yaml"),
+		SchemaMode:         strings.ToLower(envStr("TG_SCHEMA_MODE", "track")),
+		SchemaCacheDir:     envStr("TG_SCHEMA_CACHE_DIR", "./data/schema"),
 		ThrottleWindow:     envDuration("THROTTLE_WINDOW", 1500*time.Millisecond),
 		ThrottleBurst:      envInt("THROTTLE_BURST", 4),
 		ThrottleCacheSize:  envInt("THROTTLE_CACHE_SIZE", 20000),
