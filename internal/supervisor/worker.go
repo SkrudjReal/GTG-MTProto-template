@@ -277,22 +277,18 @@ func (w *AccountWorker) runOnce(ctx context.Context) error {
 		// noisy updates (typing, status, read receipts) with zero map allocations.
 		_ = w.entities.IngestObject(obj)
 		w.ingestChatsFromObject(obj)
-		if !hasActionableUpdate(obj) {
-			return nil
-		}
-		dyn := res.Dynamic()
-		for _, env := range w.extractEnvelopes(dyn) {
-			w.events.Add(1)
+		return w.visitUpdates(obj, func(ev *Envelope) error {
 			select {
-			case w.sink <- env:
+			case w.sink <- ev:
+				w.events.Add(1)
 				if w.metrics != nil {
 					w.metrics.QueueDepth.Set(float64(len(w.sink)))
 				}
+				return nil
 			case <-uCtx.Done():
 				return uCtx.Err()
 			}
-		}
-		return nil
+		})
 	})
 }
 
@@ -789,54 +785,42 @@ func (w *AccountWorker) ingestChatsFromDynamic(ctx context.Context, val tl.Dynam
 	}
 }
 
-func hasActionableUpdate(obj *tlpack.Object) bool {
+// visitUpdates walks the decoded container once. Peer lists were already
+// ingested above. Only materialize the raw updates that handlers can use.
+func (w *AccountWorker) visitUpdates(obj *tlpack.Object, emit func(*Envelope) error) error {
 	if obj == nil || obj.Plan() == nil {
-		return false
+		return nil
 	}
 	switch obj.Plan().Name {
-	case "updateNewMessage", "updateNewChannelMessage",
-		"updateShortMessage", "updateShortChatMessage",
-		"updateChatParticipant", "updateChannelParticipant":
-		return true
 	case "updateShort":
-		if v, ok := obj.Field("update"); ok {
-			if sub, ok := v.Object(); ok {
-				return hasActionableUpdate(sub)
-			}
-		}
-		return false
+		v, _ := obj.Field("update")
+		obj, _ = v.Object()
 	case "updates", "updatesCombined":
-		if v, ok := obj.Field("updates"); ok {
-			if items, ok := v.List(); ok {
-				for _, it := range items {
-					if sub, ok := it.Object(); ok && hasActionableUpdate(sub) {
-						return true
-					}
+		v, _ := obj.Field("updates")
+		items, _ := v.List()
+		for _, item := range items {
+			sub, _ := item.Object()
+			if ev := w.extractEnvelope(sub); ev != nil {
+				if err := emit(ev); err != nil {
+					return err
 				}
 			}
 		}
-		return false
-	default:
-		return false
+		return nil
 	}
+	if ev := w.extractEnvelope(obj); ev != nil {
+		return emit(ev)
+	}
+	return nil
 }
 
-func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
-	switch val.Name {
-	case "updates", "updatesCombined":
-		list, _ := val.Fields["updates"].([]any)
-		var out []*Envelope
-		for _, raw := range list {
-			if sub, ok := raw.(tl.Dynamic); ok {
-				out = append(out, w.extractEnvelopes(sub)...)
-			}
-		}
-		return out
-	case "updateShort":
-		if sub, ok := val.Fields["update"].(tl.Dynamic); ok {
-			return w.extractEnvelopes(sub)
-		}
+func (w *AccountWorker) extractEnvelope(obj *tlpack.Object) *Envelope {
+	if obj.Plan() == nil {
+		return nil
+	}
+	switch obj.Plan().Name {
 	case "updateShortMessage":
+		val := tlpack.ObjectToDynamic(obj)
 		outFlag, _ := val.Fields["out"].(bool)
 		chatID, _ := asInt64(val.Fields["user_id"])
 		userID := chatID
@@ -845,7 +829,7 @@ func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
 		}
 		msgID, _ := asInt32(val.Fields["id"])
 		text, _ := val.Fields["message"].(string)
-		return []*Envelope{{
+		return &Envelope{
 			AccountID: w.cfg.ID,
 			SelfID:    w.SelfID(),
 			Kind:      KindMessage,
@@ -856,8 +840,9 @@ func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
 			Text:      text,
 			Raw:       val,
 			Client:    w,
-		}}
+		}
 	case "updateShortChatMessage":
+		val := tlpack.ObjectToDynamic(obj)
 		outFlag, _ := val.Fields["out"].(bool)
 		chatID, _ := asInt64(val.Fields["chat_id"])
 		userID, _ := asInt64(val.Fields["from_id"])
@@ -866,7 +851,7 @@ func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
 		}
 		msgID, _ := asInt32(val.Fields["id"])
 		text, _ := val.Fields["message"].(string)
-		return []*Envelope{{
+		return &Envelope{
 			AccountID: w.cfg.ID,
 			SelfID:    w.SelfID(),
 			Kind:      KindMessage,
@@ -877,12 +862,14 @@ func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
 			Text:      text,
 			Raw:       val,
 			Client:    w,
-		}}
+		}
 	case "updateNewMessage", "updateNewChannelMessage":
-		msg, ok := val.Fields["message"].(tl.Dynamic)
-		if !ok {
+		field, _ := obj.Field("message")
+		child, ok := field.Object()
+		if !ok || child == nil {
 			return nil
 		}
+		msg := tlpack.ObjectToDynamic(child)
 		outFlag, _ := msg.Fields["out"].(bool)
 		chatID := peerID(msg.Fields["peer_id"])
 		userID := peerID(msg.Fields["from_id"])
@@ -894,7 +881,7 @@ func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
 		}
 		msgID, _ := asInt32(msg.Fields["id"])
 		text, _ := msg.Fields["message"].(string)
-		return []*Envelope{{
+		return &Envelope{
 			AccountID: w.cfg.ID,
 			SelfID:    w.SelfID(),
 			Kind:      KindMessage,
@@ -905,14 +892,15 @@ func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
 			Text:      text,
 			Raw:       msg,
 			Client:    w,
-		}}
+		}
 	case "updateChatParticipant", "updateChannelParticipant":
+		val := tlpack.ObjectToDynamic(obj)
 		chatID, _ := asInt64(val.Fields["chat_id"])
 		if chatID == 0 {
 			chatID, _ = asInt64(val.Fields["channel_id"])
 		}
 		uid, _ := asInt64(val.Fields["user_id"])
-		return []*Envelope{{
+		return &Envelope{
 			AccountID: w.cfg.ID,
 			SelfID:    w.SelfID(),
 			Kind:      KindChatMember,
@@ -920,7 +908,7 @@ func (w *AccountWorker) extractEnvelopes(val tl.Dynamic) []*Envelope {
 			ChatID:    chatID,
 			Raw:       val,
 			Client:    w,
-		}}
+		}
 	}
 	return nil
 }

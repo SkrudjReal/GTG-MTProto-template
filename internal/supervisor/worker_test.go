@@ -21,34 +21,36 @@ func TestExtractEnvelopesShortMessagesAndSelfPeer(t *testing.T) {
 		t.Fatalf("expected inputPeerSelf, got ok=%v peer=%+v", ok, peer)
 	}
 
-	envs := w.extractEnvelopes(tl.Dynamic{
+	env := w.extractEnvelope(testObject(t, tl.Dynamic{
 		Name: "updateShortMessage",
 		Fields: map[string]any{
+			"date": int32(1), "pts": int32(1), "pts_count": int32(1),
 			"out":     true,
 			"id":      int32(42),
 			"user_id": int64(100001),
 			"message": ".status",
 		},
-	})
-	if len(envs) != 1 {
-		t.Fatalf("expected 1 envelope, got %d", len(envs))
+	}))
+	if env == nil {
+		t.Fatal("missing short message envelope")
 	}
-	if !envs[0].Outgoing || envs[0].ChatID != 100001 || envs[0].UserID != 100001 || envs[0].MessageID != 42 || envs[0].Text != ".status" {
-		t.Fatalf("unexpected short message envelope: %+v", envs[0])
+	if !env.Outgoing || env.ChatID != 100001 || env.UserID != 100001 || env.MessageID != 42 || env.Text != ".status" {
+		t.Fatalf("unexpected short message envelope: %+v", env)
 	}
 
-	chatEnvs := w.extractEnvelopes(tl.Dynamic{
+	chatEnv := w.extractEnvelope(testObject(t, tl.Dynamic{
 		Name: "updateShortChatMessage",
 		Fields: map[string]any{
+			"date": int32(1), "pts": int32(1), "pts_count": int32(1),
 			"out":     true,
 			"id":      int32(99),
 			"chat_id": int64(555001),
 			"from_id": int64(100001),
 			"message": ".help",
 		},
-	})
-	if len(chatEnvs) != 1 || chatEnvs[0].ChatID != 555001 || chatEnvs[0].UserID != 100001 || chatEnvs[0].Text != ".help" {
-		t.Fatalf("unexpected short chat envelope: %+v", chatEnvs)
+	}))
+	if chatEnv == nil || chatEnv.ChatID != 555001 || chatEnv.UserID != 100001 || chatEnv.Text != ".help" {
+		t.Fatalf("unexpected short chat envelope: %+v", chatEnv)
 	}
 
 	upgraded := w.upgradeMentionEntities([]any{
