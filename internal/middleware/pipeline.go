@@ -81,7 +81,7 @@ func Throttle(store cache.Store, burst int, window time.Duration, metrics *obser
 			b = append(b, ':')
 			b = strconv.AppendInt(b, env.UserID, 10)
 
-			allowed, _, _, err := store.AllowRate(ctx, string(b), burst, window)
+			allowed, _, _, err := cache.AllowRateBytes(ctx, store, b, burst, window)
 			if err == nil && !allowed {
 				if metrics != nil {
 					metrics.ThrottledTotal.WithLabelValues(env.AccountID, string(env.Kind)).Inc()
