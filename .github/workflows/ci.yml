@@ -23,7 +23,11 @@ jobs:
       - name: Test with race detector
         run: go test -race ./...
 
-      - name: Cross-compile linux/amd64 and windows/amd64
-        run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+      - name: Release build (canonical script, linux/amd64)
+        run: sh scripts/release.sh dist
+
+      - name: Release checks (artifact scan, embed allowlist, app/emoji-pick separation)
+        run: go test ./internal/releasecheck/ ./internal/webapp/
+
+      - name: Cross-compile windows/amd64
+        run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOWORK=off go build ./...
