@@ -283,7 +283,7 @@ func runSendCode(ctx context.Context, accCfg config.AccountConfig, phone string,
 	acc := session.Account{
 		Kind:       session.UserAccount,
 		DCID:       int32(targetDC),
-		DCs:        config.ProductionDCs(),
+		DCs:        session.ProductionDCs(),
 		AuthKey:    append([]byte(nil), authRes.AuthKey...),
 		AuthKeyID:  computeAuthKeyID(authRes.AuthKey),
 		ServerSalt: salt,
@@ -535,7 +535,7 @@ func saveVaultAccount(accCfg config.AccountConfig, acc session.Account) error {
 }
 
 func dcEndpoint(dc int) (string, error) {
-	for _, d := range config.ProductionDCs() {
+	for _, d := range session.ProductionDCs() {
 		if int(d.ID) == dc {
 			return net.JoinHostPort(d.Address, strconv.Itoa(int(d.Port))), nil
 		}

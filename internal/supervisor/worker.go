@@ -239,7 +239,7 @@ func (w *AccountWorker) runOnce(ctx context.Context) error {
 		cliCfg.Proxy = &client.ProxyConfig{Address: w.cfg.ProxyAddr, Secret: sec}
 	}
 
-	resolver := client.DCMapResolver(config.ProductionDCs(), client.Intermediate, false)
+	resolver := client.DCMapResolver(nil, client.Intermediate, false)
 	managed, err := client.DialManaged(cliCfg, resolver, client.RetryPolicy{
 		MaxAttempts:  5,
 		Backoff:      300 * time.Millisecond,
@@ -315,6 +315,7 @@ func (w *AccountWorker) loadClientConfig() (client.Config, error) {
 	if err != nil {
 		return client.Config{}, err
 	}
+	w.restorePeers(acc.Peers)
 	if w.cfg.DeviceModel != "" {
 		cliCfg.DeviceModel = w.cfg.DeviceModel
 	}
@@ -352,10 +353,75 @@ func (w *AccountWorker) saveVaultSalt(m *client.Managed) error {
 	defer acc.Destroy()
 	acc.ServerSalt = salt
 	acc.TimeOffset = offset
+	acc.DCs = session.ProductionDCs()
+	if peers := w.snapshotPeers(); len(peers) > 0 {
+		acc.Peers = peers
+	}
 	if err := store.Put(w.cfg.SessionName, acc); err != nil {
 		return err
 	}
 	return session.SaveFile(w.cfg.VaultPath, store, cred)
+}
+
+func (w *AccountWorker) snapshotPeers() []session.Peer {
+	snap := w.entities.Snapshot()
+	const maxPersistedPeers = 50000
+	peers := make([]session.Peer, 0, min(len(snap), maxPersistedPeers))
+	for _, ent := range snap {
+		if len(peers) >= maxPersistedPeers {
+			break
+		}
+		if ent.Min {
+			continue
+		}
+		var kind string
+		switch ent.Kind {
+		case entities.User:
+			if ent.AccessHash == 0 {
+				continue
+			}
+			kind = "user"
+		case entities.Chat:
+			kind = "chat"
+		case entities.Channel:
+			if ent.AccessHash == 0 {
+				continue
+			}
+			kind = "channel"
+		default:
+			continue
+		}
+		peers = append(peers, session.Peer{
+			ID:         ent.ID,
+			AccessHash: ent.AccessHash,
+			Kind:       kind,
+		})
+	}
+	return peers
+}
+
+func (w *AccountWorker) restorePeers(peers []session.Peer) {
+	for _, p := range peers {
+		if p.ID == 0 {
+			continue
+		}
+		var kind entities.Kind
+		switch p.Kind {
+		case "user":
+			kind = entities.User
+		case "chat":
+			kind = entities.Chat
+		case "channel":
+			kind = entities.Channel
+		default:
+			continue
+		}
+		_ = w.entities.Put(entities.Entity{
+			ID:         p.ID,
+			AccessHash: p.AccessHash,
+			Kind:       kind,
+		})
+	}
 }
 
 func (w *AccountWorker) vaultCredential() (session.Credential, error) {

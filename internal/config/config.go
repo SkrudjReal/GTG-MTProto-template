@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/i-execute/GTG/session"
 	"gopkg.in/yaml.v3"
 )
 
@@ -237,19 +236,6 @@ func LoadAccounts(path string, defaultBurst int, defaultWindow time.Duration) ([
 		return nil, errors.New("config: at least one enabled account is required in accounts.yaml")
 	}
 	return out, nil
-}
-
-// ProductionDCs returns verified Telegram production DC 1..5 endpoints
-// (DC 3 is 149.154.175.100, DC 4 is 149.154.167.91 — correcting the swapped
-// DC3/DC4 entries in GTG's default session.ProductionDCs).
-func ProductionDCs() []session.DC {
-	return []session.DC{
-		{ID: 1, Address: "149.154.175.50", Port: 443},
-		{ID: 2, Address: "149.154.167.51", Port: 443},
-		{ID: 3, Address: "149.154.175.100", Port: 443},
-		{ID: 4, Address: "149.154.167.91", Port: 443},
-		{ID: 5, Address: "91.108.56.130", Port: 443},
-	}
 }
 
 // RandomIPhoneModel generates a random iPhone model string

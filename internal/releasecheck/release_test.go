@@ -31,7 +31,7 @@ func uniqueMarker(t *testing.T) string {
 
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
-	skip := map[string]bool{".git": true, "dist": true, "bin": true, "out": true, "tmp": true}
+	skip := map[string]bool{".git": true, "dist": true, "bin": true, "out": true, "tmp": true, "data": true, "graphify-out": true}
 	err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -52,6 +52,9 @@ func copyTree(t *testing.T, src, dst string) {
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
 			return os.MkdirAll(target, 0o755)
+		}
+		if !info.Mode().IsRegular() {
+			return nil
 		}
 		in, err := os.Open(path)
 		if err != nil {

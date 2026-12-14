@@ -88,3 +88,30 @@ func TestUserbotEmbeddedEmojiCatalogAndWhiteIcons(t *testing.T) {
 		}
 	}
 }
+
+func TestUserbotParseHTMLBlockquoteTrailingNewlineRegression(t *testing.T) {
+	src := "<b>📊 Статистика админов</b>\n\n<blockquote>1. <a href=\"tg://openmessage?user_id=777000\">Пользователь</a> — 15 сообщений\n2. Тест 🚀 — 10 сообщений\n</blockquote>"
+	text, ents, err := rich.ParseHTML(src)
+	if err != nil {
+		t.Fatalf("ParseHTML failed: %v", err)
+	}
+	if len(text) == 0 || text[len(text)-1] == '\n' {
+		t.Fatalf("expected trailing newline trimmed to avoid ENTITY_BOUNDS_INVALID, got %q", text)
+	}
+	var utf16Len int32
+	for _, r := range text {
+		if r > 0xffff {
+			utf16Len += 2
+		} else {
+			utf16Len++
+		}
+	}
+	for i, raw := range ents {
+		ent := raw.(tl.Dynamic)
+		off := ent.Fields["offset"].(int32)
+		ln := ent.Fields["length"].(int32)
+		if off < 0 || ln <= 0 || off+ln > utf16Len {
+			t.Fatalf("entity[%d] (%s) out of bounds: off=%d len=%d utf16=%d", i, ent.Name, off, ln, utf16Len)
+		}
+	}
+}
