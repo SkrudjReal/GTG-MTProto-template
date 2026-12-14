@@ -22,7 +22,7 @@ import (
 	"github.com/i-execute/GTG-MTProto-template/internal/supervisor"
 )
 
-//go:embed static/*
+//go:embed static/index.html
 var staticFS embed.FS
 
 type PoolView interface {
