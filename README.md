@@ -55,6 +55,35 @@ Production-ready **multi-account MTProto 2.0 userbot** template built on [i-exec
 - `.decide <text>` — calibrated decision rendered in `pageBlockTable`
 - `.embed add|search <text>` — Gemini Embeddings semantic index and top-K search
 
+## Release builds
+
+Dev profile keeps symbols and local paths for debugging:
+
+```bash
+go build ./cmd/userbot
+```
+
+Canonical release build (explicit `GOOS=linux GOARCH=amd64 CGO_ENABLED=0`, `-trimpath -ldflags='-s -w'`):
+
+```bash
+sh scripts/release.sh        # dist/userbot + dist/login + dist/emoji-pick
+GOOS=windows sh scripts/release.sh dist-win   # cross-compile
+```
+
+The Docker build uses the same flags for `./cmd/userbot` and `./cmd/login`. The regular garble/tiny profiles stay experimental: they are not the shipping default until measured against stripped on serialization and message-processing benches. Release invariants are covered by tests:
+
+```bash
+go test ./internal/releasecheck/ ./internal/webapp/
+```
+
+- `releasecheck` builds a real artifact from an isolated copy with a synthetic private marker in local configs (`.env`, `accounts.yaml`) and fails if the marker or the build directory path reaches the binary (with a negative control on a corrupted sample).
+- The emoji catalog ships only in `emoji-pick` (not in `userbot` or `login`); `internal/releasecheck` locks that separation byte-for-byte against `internal/rich/emoji_catalog.json.gz`.
+- `internal/webapp` locks the embedded Mini App resource allowlist and checks the served HTML against the source.
+
+## Private data & deployment
+
+Local configs (`.env`, `accounts.yaml`), MTProto sessions/vaults, AI OAuth homes, logs and build outputs never ship: `.gitignore` and `.dockerignore` exclude them and the release checks above verify the artifact. Confidential runtime values (API keys, phone sessions, account credentials) should be delivered at deployment time from external configuration with access control (environment of the service, Docker/K8s secrets mounted read-only), not embedded into images or binaries. Public resources — Mini App HTML, texts, TL schema and localization — stay embedded and readable. MTProto vault handling, per-account isolation, Mini App initData auth, localization and all commands are unchanged by this policy.
+
 ## Quick start
 
 ```bash
